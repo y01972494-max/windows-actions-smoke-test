@@ -1,0 +1,72 @@
+name: Verify the LosslessCut Windows delivery ZIP
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Package pinned version and export a real video segment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $upstream = 'https://github.com/mifi/lossless-cut/releases/download/v3.70.2/LosslessCut-win-x64.7z'
+          $sha = '1740c5f17b952c04cf1b1612cf32f56c68a88105c045199526c7ea9678d309b0'
+          Invoke-WebRequest $upstream -OutFile upstream.7z
+          if ((Get-FileHash upstream.7z).Hash.ToLowerInvariant() -ne $sha) { throw 'Upstream SHA-256 mismatch' }
+          & 'C:\Program Files\7-Zip\7z.exe' x -y '-ostaging' upstream.7z
+          if ($LASTEXITCODE -ne 0) { throw 'Unpacking upstream failed' }
+          Invoke-WebRequest 'https://raw.githubusercontent.com/mifi/lossless-cut/v3.70.2/LICENSE' -OutFile staging/LICENSE-upstream.txt
+          $entry = @(Get-ChildItem staging -Recurse -File -Filter LosslessCut.exe)
+          if ($entry.Count -ne 1) { throw 'No unique delivery entry point' }
+          $relative = [IO.Path]::GetRelativePath((Resolve-Path staging).Path, $entry[0].FullName)
+          @('LosslessCut v3.70.2 · Windows x64', "完整解压后运行 $relative", '打开自己的 MP4，播放到起点按 I，播放到终点按 O，选择导出。', '关键帧无损裁剪可能略早于设定起点。建议保留原视频。', '上游源代码：https://github.com/mifi/lossless-cut/tree/v3.70.2', "原包 SHA-256：$sha") | Set-Content -Encoding utf8 staging/使用说明.txt
+          New-Item -ItemType Directory delivery, '验收素材', profile | Out-Null
+          $package = 'LosslessCut-3.70.2-windows-x64.zip'
+          Compress-Archive -Path staging/* -DestinationPath "delivery/$package" -CompressionLevel Fastest
+          Expand-Archive "delivery/$package" -DestinationPath '验收程序'
+          $entry = Get-ChildItem '验收程序' -Recurse -File -Filter LosslessCut.exe | Select-Object -First 1
+          $ff = Get-ChildItem '验收程序' -Recurse -File -Filter ffmpeg.exe | Select-Object -First 1
+          $fp = Get-ChildItem '验收程序' -Recurse -File -Filter ffprobe.exe | Select-Object -First 1
+          if (-not $entry -or -not $ff -or -not $fp) { throw 'Final ZIP is missing the application or media dependencies' }
+          $folder = (Resolve-Path '验收素材').Path
+          $video = Join-Path $folder '短视频样例.mp4'
+          & $ff.FullName -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=320x240:rate=25' -t 4 -c:v libx264 -g 25 -keyint_min 25 -sc_threshold 0 -pix_fmt yuv420p $video
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $video)) { throw 'Synthetic media fixture failed' }
+          @{version=2;mediaFileName='短视频样例.mp4';cutSegments=@(@{start=1;end=3;name='样例片段'})} | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $folder '短视频样例-proj.llc')
+          $profile = (Resolve-Path profile).Path
+          $settings = @{exportConfirmEnabled=$false;autoSaveProjectFile=$true;keyframeCut=$true} | ConvertTo-Json -Compress
+          $args = @('--disable-networking','--http-api=18080','--config-dir',$profile,'--settings-json',$settings,$video)
+          $si = [Diagnostics.ProcessStartInfo]::new($entry.FullName)
+          foreach($arg in $args){$si.ArgumentList.Add($arg)}
+          $app = [Diagnostics.Process]::Start($si)
+          try {
+            $uri = 'http://127.0.0.1:18080/api/action/export'
+            $until = [DateTime]::UtcNow.AddSeconds(90)
+            $result = $null
+            do {
+              Start-Sleep -Seconds 3
+              if ($app.HasExited) { throw 'Application exited before startup' }
+              try { $null=Invoke-RestMethod $uri -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 4 } catch { if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) { throw } }
+              $result = Get-ChildItem -LiteralPath $folder -File -Filter '*.mp4' | Where-Object Name -ne '短视频样例.mp4' | Select-Object -First 1
+            } until ($result -or [DateTime]::UtcNow -gt $until)
+            if (-not $result) { throw 'No export produced by the application' }
+            Start-Sleep -Seconds 2
+            $time = & $fp.FullName -v error -show_entries format=duration -of 'default=noprint_wrappers=1:nokey=1' $result.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Export failed media integrity check' }
+            $seconds = [double]::Parse($time, [Globalization.CultureInfo]::InvariantCulture)
+            if ($seconds -lt 1.8 -or $seconds -gt 2.3) { throw "Unexpected export duration: $seconds" }
+          } finally {
+            if (-not $app.HasExited) { $app.Kill($true) }
+          }
+          $hash = (Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$hash  $package" | Set-Content -Encoding ascii delivery/SHA256SUMS.txt
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$hash;startup='Pass: application launched from final ZIP';core="Pass: decoded cut output, duration $seconds seconds";chinese='Pass: Chinese program directory and source media path';category='short-video';upstream='mifi/lossless-cut';version='v3.70.2';publishedAt='2026-10-28T06:48:01Z'} | ConvertTo-Json | Set-Content -Encoding utf8 delivery/cloud-tests.json
+      - name: Transfer verified ZIP and report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: losslesscut-windows-x64-tested
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 3
