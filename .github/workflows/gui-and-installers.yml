@@ -1,0 +1,214 @@
+name: Five GUI apps and five installers
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/gui-and-installers.yml'
+permissions: {}
+jobs:
+  test:
+    name: ${{ matrix.app }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [notepad-plus-plus, winmerge, peazip, keepassxc, audacity, sevenzip-setup, git-setup, inno-setup, pandoc-msi, node-msi]
+    steps:
+      - name: Verify the official download and run the software-specific test
+        shell: powershell
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $samples = @{
+            'notepad-plus-plus' = 'notepad-plus-plus/notepad-plus-plus|v8.9.9.1|npp.8.9.9.1.portable.x64.zip|cbcefa34677e10fe6dd19802f7d6b3b9860cd6de62afeaae7680e09c51b47779|notepad++.exe'
+            'winmerge' = 'WinMerge/winmerge|v2.16.60.2|winmerge-2.16.60.2-x64-exe.zip|efffb5e08fa0e4fa8035ea57dac811a2d23927063baa6e63998fa8b621b27934|WinMergeU.exe'
+            'peazip' = 'peazip/PeaZip|11.4.0|peazip_portable-11.4.0.WIN64.zip|892426473d70e88738c869b336dd06534f84b7eeec3374494514e7ee32b3b833|peazip.exe'
+            'keepassxc' = 'keepassxreboot/keepassxc|2.8.0|KeePassXC-2.8.0-x64.zip|48ff4f088e9ce70e241da1270e5081528dba77c38b17dae4aa6690ffc50fc828|KeePassXC.exe'
+            'audacity' = 'audacity/audacity|Audacity-4.0.2|audacity-win-4.0.2-x86_64.7z|6f375602254672b4f0db959e8b1e6fd46a97462aeab85b7ff21e1e9d9a54c5b3|Audacity.exe'
+            'sevenzip-setup' = 'ip7z/7zip|26.06|7z2606-x64.exe|9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec|7z.exe'
+            'git-setup' = 'git-for-windows/git|v2.56.1.windows.1|Git-2.56.1-64-bit.exe|c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559|git.exe'
+            'inno-setup' = 'jrsoftware/issrc|is-7_1_1|innosetup-7.1.1-x64.exe|8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0|ISCC.exe'
+            'pandoc-msi' = 'jgm/pandoc|3.14|pandoc-3.14-windows-x86_64.msi|7794998679a6afa1d7c3f7adee689aa17ed75e8a06faf2ed7c60a303bccfcf23|pandoc.exe'
+            'node-msi' = 'nodejs.org|v24.22.3|node-v24.22.3-x64.msi|4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f7db545|node.exe'
+          }
+          $repo, $version, $asset, $sha, $entry = $samples[$env:APP].Split('|')
+          $root = Join-Path $env:RUNNER_TEMP ($env:APP + '-' + [guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $root
+          Set-Location -LiteralPath $root
+          $package = Join-Path $root $asset
+          $url = "https://github.com/$repo/releases/download/$version/$asset"
+          if ($repo -eq 'nodejs.org') { $url = "https://nodejs.org/dist/$version/$asset" }
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $package
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash
+          if ($hash -ne $sha) { throw 'Official package SHA-256 mismatch' }
+          Write-Output "PACKAGE $asset SHA256=$hash"
+
+          function Require([bool]$Condition, [string]$Failure) {
+            if (!$Condition) { throw $Failure }
+          }
+          function Wait-For([scriptblock]$Probe, [string]$Failure) {
+            $until = (Get-Date).AddSeconds(40)
+            do {
+              $result = & $Probe
+              if ($result) { return $result }
+              Start-Sleep -Milliseconds 700
+            } while ((Get-Date) -lt $until)
+            throw $Failure
+          }
+          function Read-Window($Process) {
+            $Process.Refresh()
+            if ($Process.HasExited -or !$Process.MainWindowHandle) { return }
+            $window = [Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+            $children = $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+            $names = @($Process.MainWindowTitle)
+            foreach ($child in $children) { if ($child.Current.Name) { $names += $child.Current.Name } }
+            $names -join ' | '
+          }
+          function Start-App([string[]]$Parameters) {
+            $start = @{ FilePath=$exe; WorkingDirectory=(Split-Path $exe); PassThru=$true }
+            if ($Parameters.Count) { $start.ArgumentList = $Parameters }
+            Start-Process @start
+          }
+          function Install-TestPackage([string]$Program, [string[]]$Parameters) {
+            $p = Start-Process -FilePath $Program -ArgumentList $Parameters -PassThru
+            if (!$p.WaitForExit(160000)) { throw 'Installer did not exit within 160s' }
+            if ($p.ExitCode -notin @(0,3010)) {
+              if (Test-Path 'install.log') { Get-Content 'install.log' -Tail 25 | Out-Host }
+              throw "Installer exit code $($p.ExitCode)"
+            }
+            Write-Host "Installer exit code $($p.ExitCode)"
+          }
+
+          if ($asset -match '\.(zip|7z)$') {
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            $payload = Join-Path $root 'payload'
+            if ($asset.EndsWith('.zip')) { Expand-Archive -LiteralPath $package -DestinationPath $payload }
+            else {
+              & "$env:ProgramFiles\7-Zip\7z.exe" x $package "-o$payload" -y | Out-Null
+              Require ($LASTEXITCODE -eq 0) 'Could not unpack the 7z package'
+            }
+            $apps = @(Get-ChildItem $payload -File -Recurse -Filter $entry)
+            Require ($apps.Count -eq 1) "Expected one application entry $entry"
+            $exe = $apps[0].FullName
+          }
+          $dest = Join-Path $root 'installed'
+          $app = $null
+          try {
+            switch ($env:APP) {
+              'notepad-plus-plus' {
+                $sample = Join-Path $root 'cloud-editor-proof.txt'
+                Set-Content $sample 'cloud editor sample'
+                $app = Start-App @('-multiInst','-nosession','-noPlugin',('"' + $sample + '"'))
+                $windowInfo = Wait-For { $s=Read-Window $app; if ($s -match 'cloud-editor-proof[.]txt') { $s } } 'The editor window did not expose the opened file'
+                Write-Output ($windowInfo.Split('|')[0].Trim())
+              }
+              'winmerge' {
+                Set-Content 'left.txt' 'left-side-token'
+                Set-Content 'right.txt' 'right-side-token'
+                $left = Join-Path $root 'left.txt'
+                $right = Join-Path $root 'right.txt'
+                $report = Join-Path $root 'compare.html'
+                $app = Start-App @('/s-','/noprefs',('"' + $left + '"'),('"' + $right + '"'),'/or',('"' + $report + '"'))
+                $verified = Wait-For {
+                  $ui = Read-Window $app
+                  if ($ui -match 'WinMerge' -and (Test-Path $report)) {
+                    $html = Get-Content $report -Raw
+                    if ($html -match 'left-side-token' -and $html -match 'right-side-token') { 'Window and comparison report verified' }
+                  }
+                } 'WinMerge comparison window or report was unavailable'
+                Write-Output $verified
+              }
+              'peazip' {
+                $fixture = Join-Path $root 'archive-proof.txt'
+                Set-Content $fixture 'expected extracted content'
+                $proof = Get-FileHash $fixture
+                $out = (New-Item -ItemType Directory -Path (Join-Path $root 'archive')).FullName
+                $archive = Join-Path $out 'archive-proof.zip'
+                Compress-Archive -LiteralPath $fixture -DestinationPath $archive
+                $app = Start-App @('-ext2here',('"' + $archive + '"'))
+                $item = Join-Path $out 'archive-proof.txt'
+                $verified = Wait-For {
+                  if ((Test-Path $item) -and (Get-FileHash $item).Hash -eq $proof.Hash) { 'Archive extracted with matching content hash' }
+                } 'PeaZip did not extract the expected file'
+                Write-Output $verified
+              }
+              'keepassxc' {
+                $app = Start-App @()
+                $ready = Wait-For { $s=Read-Window $app; if ($s -match 'Create (a )?(new )?database|New Database') { $s } } 'KeePassXC did not expose the database creation control'
+                $window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+                $all = $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+                $control = $null
+                foreach ($candidate in $all) {
+                  if ($candidate.Current.Name -match 'Create (a )?(new )?database|^New Database$' -and $candidate.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$control)) { break }
+                  $control = $null
+                }
+                Require ($null -ne $control) 'Database creation control was not automatable'
+                $control.Invoke()
+                $wizard = Wait-For { $s=Read-Window $app; if ($s -match 'Database Name|General Information|Encryption Settings|Welcome to the Database') { 'New database wizard opened' } } 'The new database wizard was not observed'
+                Write-Output $wizard
+              }
+              'audacity' {
+                $wave = Join-Path $root 'cloud-audio-proof.wav'
+                $writer = New-Object IO.BinaryWriter([IO.File]::Create($wave))
+                try {
+                  $writer.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $writer.Write([int]1636)
+                  $writer.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $writer.Write([int]16)
+                  $writer.Write([int16]1); $writer.Write([int16]1); $writer.Write([int]8000)
+                  $writer.Write([int]16000); $writer.Write([int16]2); $writer.Write([int16]16)
+                  $writer.Write([Text.Encoding]::ASCII.GetBytes('data')); $writer.Write([int]1600)
+                  for ($i=0; $i -lt 800; $i++) { $writer.Write([int16](1000 * [Math]::Sin($i * 0.35))) }
+                } finally { $writer.Dispose() }
+                $app = Start-App @(('"' + $wave + '"'))
+                $s = Wait-For { $labels=Read-Window $app; if ($labels -match 'cloud-audio-proof') { 'Sample WAV loaded by Audacity' } } 'Audacity did not expose the imported audio sample'
+                Write-Output $s
+              }
+              'sevenzip-setup' {
+                Install-TestPackage $package @('/S',('/D=' + $dest))
+                $exe = Join-Path $dest $entry
+                Require (Test-Path $exe) 'Installed 7-Zip executable missing'
+                Set-Content 'sample.txt' 'zip sample'
+                & $exe a sample.7z sample.txt | Out-Null
+                Require ($LASTEXITCODE -eq 0) 'Installed 7-Zip could not create archive'
+                & $exe t sample.7z | Out-Null
+                Require ($LASTEXITCODE -eq 0) 'Installed 7-Zip archive test failed'
+              }
+              'git-setup' {
+                Install-TestPackage $package @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $dest + '"'))
+                $exe = Join-Path $dest 'cmd\git.exe'
+                Require (Test-Path $exe) 'Installed Git executable missing'
+                & $exe init -q project
+                Require ($LASTEXITCODE -eq 0) 'Installed Git could not initialise a repository'
+                $result = & $exe -C project rev-parse --is-inside-work-tree
+                Require ($LASTEXITCODE -eq 0 -and $result -eq 'true') 'Git repository check failed'
+              }
+              'inno-setup' {
+                Install-TestPackage $package @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $dest + '"'))
+                $exe = Join-Path $dest $entry
+                Require (Test-Path $exe) 'Installed Inno compiler missing'
+                Set-Content 'trial.iss' @('[Setup]','AppName=Cloud Sample','AppVersion=1.0','DefaultDirName={tmp}\CloudSample','OutputDir=.','OutputBaseFilename=compiled-proof','PrivilegesRequired=lowest','Uninstallable=no')
+                & $exe /Q (Join-Path $root 'trial.iss')
+                Require ($LASTEXITCODE -eq 0 -and (Test-Path 'compiled-proof.exe')) 'Installed Inno compiler did not produce a setup executable'
+              }
+              'pandoc-msi' {
+                Install-TestPackage 'msiexec.exe' @('/i',('"' + $package + '"'),'/qn','/norestart','/L*v',('"' + (Join-Path $root 'install.log') + '"'))
+                $exe = @("$env:ProgramFiles\Pandoc\pandoc.exe","$env:LOCALAPPDATA\Pandoc\pandoc.exe") | Where-Object {Test-Path $_} | Select-Object -First 1
+                Require ([bool]$exe) 'Installed Pandoc executable missing'
+                $result = '# Cloud proof' | & $exe -f markdown -t html
+                Require ($LASTEXITCODE -eq 0 -and ($result -join '') -match '<h1[^>]*>Cloud proof</h1>') 'Installed Pandoc Markdown conversion failed'
+              }
+              'node-msi' {
+                Install-TestPackage 'msiexec.exe' @('/i',('"' + $package + '"'),'/qn','/norestart','/L*v',('"' + (Join-Path $root 'install.log') + '"'))
+                $exe = "$env:ProgramFiles\nodejs\node.exe"
+                Require (Test-Path $exe) 'Installed Node executable missing'
+                $current = & $exe --version
+                Require ($LASTEXITCODE -eq 0 -and $current -eq $version) 'Node version does not match the MSI'
+                $result = & $exe -p '[1,2,3].reduce((a,b)=>a+b,0)'
+                Require ($LASTEXITCODE -eq 0 -and $result -eq '6') 'Installed Node JavaScript execution failed'
+              }
+            }
+            Write-Output "PASS $env:APP $version"
+          } finally {
+            if ($app -and !$app.HasExited) { $null = $app.CloseMainWindow() }
+          }
