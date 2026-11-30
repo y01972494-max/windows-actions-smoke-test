@@ -1,0 +1,55 @@
+name: Verify the exact Pandoc delivery ZIP
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/pandoc-delivery-zip.yml'
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Rebuild the exact delivery ZIP and test the extracted installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'pandoc-delivery-zip'
+          $null = New-Item -ItemType Directory -Path $root
+          Set-Location -LiteralPath $root
+          Invoke-WebRequest 'https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.msi' -OutFile 'setup.msi'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/jgm/pandoc/3.14/COPYING.md' -OutFile 'COPYING.md'
+          if ((Get-FileHash 'setup.msi').Hash -ne '7794998679a6afa1d7c3f7adee689aa17ed75e8a06faf2ed7c60a303bccfcf23') { throw 'MSI hash differs' }
+          if ((Get-FileHash 'COPYING.md').Hash -ne '3ebfbf9235b049d384cdba5a66a1a3434bb544391e720b76faa8e1b3ee61a4e5') { throw 'License hash differs' }
+          $recipe = @'
+          import base64
+          import pathlib
+          import zipfile
+          readme = base64.b64decode("IyBQYW5kb2MgMy4xNCDlronoo4Xor5XngrkK6Kej5Y6L5ZCO5omT5byAIHNldHVwLm1zae+8jOaMieWuieijheWQkeWvvOWujOaIkOOAguWuieijheWQjuWcqCBQb3dlclNoZWxsIOi/kOihjCBwYW5kb2MgLS12ZXJzaW9u44CCCuaKiuWGheWuueS4uuOAjCMg5Lit5paH56S65L6L44CN55qEIFVURi04IOaWh+acrOS/neWtmOS4uiBzYW1wbGUubWTvvIzlho3ov5DooYwgcGFuZG9jIHNhbXBsZS5tZCAtbyBzYW1wbGUuaHRtbO+8jOW5tuaJk+W8gCBIVE1MIOaguOWvueagh+mimOOAggrlr7nlupTniYjmnKzmupDnoIHop4EgaHR0cHM6Ly9naXRodWIuY29tL2pnbS9wYW5kb2MvdHJlZS8zLjE0IOOAggrmnKzljIXnlKjkuo7pmpTnprvmtYvor5XkuK3mjqfmlLbku7bkuI7mnKzlnLDkuqTku5jjgIINCg==")
+          inputs = [('COPYING.md',pathlib.Path('COPYING.md').read_bytes()),('README-使用教程.md',readme),('setup.msi',pathlib.Path('setup.msi').read_bytes())]
+          with zipfile.ZipFile('Pandoc-3.14-install-qa.zip','w') as archive:
+              for name, data in inputs:
+                  entry = zipfile.ZipInfo(name,(2026,10,1,0,0,0))
+                  entry.create_system = 0
+                  entry.external_attr = 32
+                  archive.writestr(entry,data)
+          '@
+          Set-Content -LiteralPath 'pack.py' -Value $recipe -Encoding utf8
+          python pack.py
+          if ($LASTEXITCODE -ne 0) { throw 'ZIP preparation failed' }
+          $archive = 'Pandoc-3.14-install-qa.zip'
+          $actual = (Get-FileHash $archive).Hash
+          if ($actual -ne '0406b89f8c54869c8618a8f8cf67647769e0182b60ac61f3e359a96f72d70a44') { throw "Final ZIP differs: $actual" }
+          Write-Output "FINAL_ZIP_SHA256=$actual"
+          Expand-Archive -LiteralPath $archive -DestinationPath 'delivery'
+          $installer = (Resolve-Path -LiteralPath 'delivery/setup.msi').Path
+          $p = Start-Process msiexec.exe -ArgumentList @('/i',('"'+$installer+'"'),'/qn','/norestart') -PassThru
+          if (!$p.WaitForExit(180000) -or $p.ExitCode -notin @(0,3010)) { throw "MSI returned $($p.ExitCode)" }
+          $exe = @("$env:ProgramFiles\Pandoc\pandoc.exe","$env:LOCALAPPDATA\Pandoc\pandoc.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$exe) { throw 'Installed Pandoc not found' }
+          $version = (& $exe --version)[0]
+          if ($LASTEXITCODE -ne 0 -or $version -ne 'pandoc 3.14') { throw "Unexpected version: $version" }
+          Set-Content -LiteralPath 'fixture.md' -Value '# 中文示例' -Encoding utf8
+          & $exe 'fixture.md' -o 'fixture.html'
+          if ($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath 'fixture.html' -Raw -Encoding utf8) -notmatch '<h1[^>]*>中文示例</h1>') { throw 'Chinese HTML conversion failed' }
+          Write-Output "PASS $version generated the expected Chinese HTML heading from the extracted final ZIP"
