@@ -1,0 +1,70 @@
+name: Build and verify Whisper CPU delivery
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    steps:
+      - name: Build upstream CPU target and verify the exact ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = '96ec4d9823e9d0211944172da35f9f29134af990'
+          Invoke-WebRequest "https://codeload.github.com/ggml-org/whisper.cpp/zip/$src" -OutFile source.zip
+          Expand-Archive source.zip src
+          $root = (Resolve-Path "src/whisper.cpp-$src").Path
+          & cmake -S $root -B build -A x64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
+          & cmake --build build --config Release --target whisper-cli whisper-server --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          New-Item -ItemType Directory staging,staging/models,delivery | Out-Null
+          foreach ($name in 'whisper-cli.exe','whisper-server.exe') {
+            $binary=@(Get-ChildItem build -Recurse -File -Filter $name)
+            if ($binary.Count -ne 1) { throw "Missing unique $name" }
+            Copy-Item $binary[0].FullName staging
+          }
+          Copy-Item "$root/LICENSE" staging/LICENSE-whisper.txt
+          $model = 'staging/models/ggml-tiny.en.bin'
+          $modelHash = '921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f'
+          Invoke-WebRequest 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin' -OutFile $model
+          if ((Get-FileHash $model).Hash.ToLowerInvariant() -ne $modelHash) { throw 'Model SHA-256 mismatch' }
+          Invoke-WebRequest 'https://raw.githubusercontent.com/openai/whisper/main/LICENSE' -OutFile staging/LICENSE-model.txt
+          @('whisper.cpp v1.9.6 Windows x64 CPU', '完整解压。模型为 tiny.en 英语版，可离线转写英文。', '将 16 kHz 单声道 PCM WAV 放入同一目录，运行：', '.\whisper-cli.exe -m .\models\ggml-tiny.en.bin -f .\audio.wav -ng -otxt', '结果写入 audio.wav.txt。支持中文路径。', '源码：https://github.com/ggml-org/whisper.cpp/tree/v1.9.6', "模型 SHA-256：$modelHash") | Set-Content -Encoding utf8 staging/使用说明.txt
+          $package = 'Whisper-1.9.6-windows-x64.zip'
+          Compress-Archive -Path staging/* -DestinationPath "delivery/$package" -CompressionLevel Fastest
+          Expand-Archive "delivery/$package" '云端验收'
+          $app = (Resolve-Path '云端验收').Path
+          $audio = Join-Path $app '验收语音.wav'
+          Copy-Item "$root/samples/jfk.wav" $audio
+          & "$app/whisper-cli.exe" -m "$app/models/ggml-tiny.en.bin" -f $audio -ng -otxt -l en
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$audio.txt")) { throw 'CLI transcription failed' }
+          $txt = Get-Content -Raw -Encoding utf8 -LiteralPath "$audio.txt"
+          if ($txt -notmatch '(?is)ask not what your country can do for you') { throw "Transcript mismatch: $txt" }
+          $server = Start-Process -FilePath "$app/whisper-server.exe" -WorkingDirectory $app -ArgumentList @('-m','models/ggml-tiny.en.bin','-ng','--host','127.0.0.1','--port','18081') -PassThru
+          try {
+            $page = 'http://127.0.0.1:18081/'
+            $ready = $false
+            foreach ($try in 1..15) {
+              try { $ready = (Invoke-WebRequest $page -TimeoutSec 3).StatusCode -eq 200 } catch { Start-Sleep -Seconds 2 }
+              if ($ready) { break }
+              if ($server.HasExited) { throw 'Whisper server stopped before rendering' }
+            }
+            if (!$ready) { throw 'Whisper Web UI did not respond' }
+            $edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+            $cover = Join-Path (Resolve-Path delivery).Path 'cover.png'
+            $edgeProfile = Join-Path $env:RUNNER_TEMP 'whisper-cover-profile'
+            $capture=Start-Process -FilePath $edge -ArgumentList @('--headless=new','--disable-gpu','--window-size=1100,780',"--user-data-dir=$edgeProfile","--screenshot=$cover",$page) -Wait -PassThru
+            if ($capture.ExitCode -ne 0 -or !(Test-Path -LiteralPath $cover)) { throw 'Whisper Web UI screenshot unavailable' }
+          } finally { if (!$server.HasExited) { $server.Kill() } }
+          $hash = (Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$hash  $package" | Set-Content -Encoding ascii delivery/SHA256SUMS.txt
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$hash;startup='Pass: CLI launched and Web UI served from the final ZIP';core='Pass: CPU tiny.en transcription matched expected JFK test phrase';chinese='Pass: Chinese extraction directory and WAV filename';category='ai';upstream='ggml-org/whisper.cpp';version='v1.9.6';publishedAt='2026-11-23T17:51:11Z'} | ConvertTo-Json | Set-Content -Encoding utf8 delivery/cloud-tests.json
+      - name: Upload validated application, model and proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: whisper-cpu-windows-x64-tested
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 3
