@@ -57,6 +57,36 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Export failed media integrity check' }
             $seconds = [double]::Parse($time, [Globalization.CultureInfo]::InvariantCulture)
             if ($seconds -lt 1.8 -or $seconds -gt 2.3) { throw "Unexpected export duration: $seconds" }
+
+            Add-Type -AssemblyName System.Drawing
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class CaptureWindow {
+            [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+          }
+          '@
+            $app.Refresh()
+            $handle = $app.MainWindowHandle
+            $rect=[CaptureWindow+Rect]::new()
+            if ($handle -eq 0 -or -not [CaptureWindow]::GetWindowRect($handle,[ref]$rect)) { throw 'App window handle unavailable for intake evidence' }
+            $width=$rect.Right-$rect.Left; $height=$rect.Bottom-$rect.Top
+            if ($width -lt 320 -or $height -lt 240 -or ($width*$height) -gt 4000000) { throw 'Invalid app window dimensions' }
+            $bitmap=[Drawing.Bitmap]::new($width,$height)
+            $graphics=[Drawing.Graphics]::FromImage($bitmap)
+            try {
+              $dc=$graphics.GetHdc()
+              try { $captured=[CaptureWindow]::PrintWindow($handle,$dc,2) } finally { $graphics.ReleaseHdc($dc) }
+              $colors=@($(foreach($x in 1..10){foreach($y in 1..10){$bitmap.GetPixel([int]($width*$x/11),[int]($height*$y/11)).ToArgb()}}) | Sort-Object -Unique)
+              if (-not $captured -or $colors.Count -lt 8) {
+                $graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bitmap.Size)
+                $colors=@($(foreach($x in 1..10){foreach($y in 1..10){$bitmap.GetPixel([int]($width*$x/11),[int]($height*$y/11)).ToArgb()}}) | Sort-Object -Unique)
+              }
+              if ($colors.Count -lt 8) { throw 'Captured image is blank; keep the candidate pending' }
+              $bitmap.Save((Join-Path (Resolve-Path delivery).Path 'cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+            } finally { $graphics.Dispose(); $bitmap.Dispose() }
           } finally {
             if (-not $app.HasExited) { $app.Kill($true) }
           }
