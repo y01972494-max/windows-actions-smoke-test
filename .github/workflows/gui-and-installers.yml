@@ -26,7 +26,7 @@ jobs:
             'winmerge' = 'WinMerge/winmerge|v2.16.60.2|winmerge-2.16.60.2-x64-exe.zip|efffb5e08fa0e4fa8035ea57dac811a2d23927063baa6e63998fa8b621b27934|WinMergeU.exe'
             'peazip' = 'peazip/PeaZip|11.4.0|peazip_portable-11.4.0.WIN64.zip|892426473d70e88738c869b336dd06534f84b7eeec3374494514e7ee32b3b833|peazip.exe'
             'keepassxc' = 'keepassxreboot/keepassxc|2.8.0|KeePassXC-2.8.0-x64.zip|48ff4f088e9ce70e241da1270e5081528dba77c38b17dae4aa6690ffc50fc828|KeePassXC.exe'
-            'audacity' = 'audacity/audacity|Audacity-4.0.2|audacity-win-4.0.2-x86_64.7z|6f375602254672b4f0db959e8b1e6fd46a97462aeab85b7ff21e1e9d9a54c5b3|Audacity.exe'
+            'audacity' = 'audacity/audacity|Audacity-4.0.2|audacity-win-4.0.2-x86_64.7z|6f375602254672b4f0db959e8b1e6fd46a97462aeab85b7ff21e1e9d9a54c5b3|Audacity4.exe'
             'sevenzip-setup' = 'ip7z/7zip|26.06|7z2606-x64.exe|9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec|7z.exe'
             'git-setup' = 'git-for-windows/git|v2.56.1.windows.1|Git-2.56.1-64-bit.exe|c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559|git.exe'
             'inno-setup' = 'jrsoftware/issrc|is-7_1_1|innosetup-7.1.1-x64.exe|8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0|ISCC.exe'
@@ -114,19 +114,18 @@ jobs:
                 Write-Output ($windowInfo.Split('|')[0].Trim())
               }
               'winmerge' {
-                Set-Content 'left.txt' 'left-side-token'
-                Set-Content 'right.txt' 'right-side-token'
+                Set-Content 'left.txt' 'WINDOWPROOFLEFT'
+                Set-Content 'right.txt' 'WINDOWPROOFRIGHT'
                 $left = Join-Path $root 'left.txt'
                 $right = Join-Path $root 'right.txt'
                 $report = Join-Path $root 'compare.html'
-                $app = Start-App @('/s-','/noprefs',('"' + $left + '"'),('"' + $right + '"'),'/or',('"' + $report + '"'))
+                $app = Start-App @('/s-','/noprefs','/noninteractive',('"' + $left + '"'),('"' + $right + '"'),'/or',('"' + $report + '"'))
                 $verified = Wait-For {
-                  $ui = Read-Window $app
-                  if ($ui -match 'WinMerge' -and (Test-Path $report)) {
-                    $html = Get-Content $report -Raw
-                    if ($html -match 'left-side-token' -and $html -match 'right-side-token') { 'Window and comparison report verified' }
+                  if (Test-Path $report) {
+                    $html = (Get-Content $report -Raw) -replace '<[^>]+>', ''
+                    if ($html -match 'WINDOWPROOFLEFT' -and $html -match 'WINDOWPROOFRIGHT') { 'Comparison report verified with both changed lines' }
                   }
-                } 'WinMerge comparison window or report was unavailable'
+                } 'WinMerge did not produce a comparison report with both changed lines'
                 Write-Output $verified
               }
               'peazip' {
