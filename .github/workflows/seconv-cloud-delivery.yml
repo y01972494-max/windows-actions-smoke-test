@@ -1,0 +1,62 @@
+name: Test the SeConv Windows delivery ZIP
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Build and verify the SeConv delivery ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'https://github.com/SubtitleEdit/subtitleedit/releases/tag/v5.4.0'
+          $upstream = 'https://github.com/SubtitleEdit/subtitleedit/releases/download/v5.4.0/SeConv-Windows-x64.zip'
+          $expected = 'aea19664f460fcfb84e8ba8eca72419091818c6005d4e063d9950c41ea81062d'
+          Invoke-WebRequest $upstream -OutFile upstream.zip
+          if ((Get-FileHash upstream.zip).Hash.ToLowerInvariant() -ne $expected) { throw 'Upstream asset hash mismatch' }
+          Expand-Archive upstream.zip -DestinationPath staging
+          $app = @(Get-ChildItem staging -Recurse -File -Filter seconv.exe)
+          if ($app.Count -ne 1) { throw 'Expected one SeConv executable' }
+          Invoke-WebRequest 'https://raw.githubusercontent.com/SubtitleEdit/subtitleedit/v5.4.0/LICENSE' -OutFile staging/LICENSE-upstream.txt
+          $relative = [IO.Path]::GetRelativePath((Resolve-Path staging).Path, $app[0].FullName)
+          @('SeConv v5.4.0 · Windows x64', "上游正式版：$release", "原包 SHA-256：$expected", '完整解压，在解压目录打开 PowerShell，把要转换的 SRT 放进解压目录。', ('运行：& ".\' + $relative + '" ".\字幕.srt" webvtt'), 'VTT 输出到输入文件旁。保留随包附带的许可和第三方声明。') | Set-Content -Encoding utf8 staging/使用说明.txt
+          New-Item -ItemType Directory -Path delivery | Out-Null
+          $package = 'SeConv-5.4.0-windows-x64.zip'
+          Compress-Archive -Path staging/* -DestinationPath "delivery/$package"
+          Expand-Archive "delivery/$package" -DestinationPath '验收目录'
+          $app = @(Get-ChildItem '验收目录' -Recurse -File -Filter seconv.exe)
+          if ($app.Count -ne 1) { throw 'Delivery ZIP has no unique entry point' }
+          $env:DOTNET_ROOT = Join-Path $env:RUNNER_TEMP 'unavailable-dotnet'
+          $env:DOTNET_ROOT_X64 = $env:DOTNET_ROOT
+          & $app[0].FullName formats --json | Out-File -Encoding utf8 formats.json
+          if ($LASTEXITCODE -ne 0) { throw 'SeConv failed to start' }
+          $formats = Get-Content -Raw formats.json | ConvertFrom-Json
+          if ($formats.formats.id -notcontains 'webvtt') { throw 'WebVTT format unavailable' }
+          $fixture = Join-Path (Resolve-Path '验收目录').Path '短视频字幕.srt'
+          @('1', '00:00:00,000 --> 00:00:01,250', '短视频字幕验收', '') | Set-Content -Encoding utf8 $fixture
+          & $app[0].FullName $fixture webvtt --json
+          if ($LASTEXITCODE -ne 0) { throw 'SRT conversion failed' }
+          $result = Get-Content -Raw -Encoding utf8 ([IO.Path]::ChangeExtension($fixture, '.vtt'))
+          if ($result -notmatch '^WEBVTT' -or $result -notmatch '00:00:00\.000 --> 00:00:01\.250' -or $result -notmatch '短视频字幕验收') { throw "Bad WebVTT result: $result" }
+          $hash = (Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$hash  $package" | Set-Content -Encoding ascii delivery/SHA256SUMS.txt
+          [ordered]@{
+            runId=$env:GITHUB_RUN_ID
+            packageSha256=$hash
+            startup='Pass: enumerated formats from the extracted final ZIP'
+            core='Pass: converted SRT to WebVTT and verified timestamps'
+            chinese='Pass: verified Unicode path and exact Chinese subtitle text'
+            category='short-video'
+            upstream='SubtitleEdit/subtitleedit'
+            version='v5.4.0'
+            publishedAt='2026-11-06T04:47:56Z'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 delivery/cloud-tests.json
+      - name: Upload verified delivery ZIP and report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: seconv-windows-x64-tested
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 3
