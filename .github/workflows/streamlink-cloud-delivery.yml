@@ -28,7 +28,9 @@ jobs:
           $binary=Join-Path (Resolve-Path '验收目录').Path $exe
           $version=(& $binary --version)-join ' '
           if($LASTEXITCODE -ne 0 -or $version -notmatch 'streamlink 8\.6\.3'){throw 'Wrong executable startup/version'}
-          ffmpeg -nostdin -loglevel error -f lavfi -i 'color=color=blue:size=128x72:rate=25' -t 2 -c:v mpeg2video -f mpegts fixture/segment.ts
+          $ffmpeg=@(Get-ChildItem '验收目录' -Recurse -File -Filter ffmpeg.exe)
+          if($ffmpeg.Count -ne 1){throw 'The official portable ZIP must contain its bundled FFmpeg'}
+          & $ffmpeg[0].FullName -nostdin -loglevel error -f lavfi -i 'color=color=blue:size=128x72:rate=25' -t 2 -c:v mpeg2video -f mpegts fixture/segment.ts
           if($LASTEXITCODE -ne 0 -or !(Test-Path fixture/segment.ts)){throw 'Could not generate HLS fixture'}
           @('#EXTM3U','#EXT-X-VERSION:3','#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-TARGETDURATION:2','#EXTINF:2.000,','segment.ts','#EXT-X-ENDLIST')|Set-Content fixture/live.m3u8 -Encoding ascii
           $http=Start-Process python -ArgumentList '-m http.server 48736 --bind 127.0.0.1 --directory fixture' -WindowStyle Hidden -PassThru
