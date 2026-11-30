@@ -1,0 +1,81 @@
+name: Test sherpa-onnx Windows VAD delivery
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Package and verify offline Windows voice detection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source='https://github.com/k2-fsa/sherpa-onnx'
+          $asset='sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts.tar.bz2'
+          New-Item -ItemType Directory staging,delivery | Out-Null
+          Invoke-WebRequest "$source/releases/download/v2.0.3/$asset" -OutFile upstream.tar.bz2
+          if ((Get-FileHash upstream.tar.bz2).Hash -ne 'e1536db1fcd1dde829f3cf26dfdbf60909aee6984983f6cd16b03b1352ac43fc') { throw 'Official archive hash mismatch' }
+          tar.exe -xf upstream.tar.bz2 -C staging
+          if ($LASTEXITCODE -ne 0) { throw 'Official archive extraction failed' }
+          $app=@(Get-ChildItem staging -Recurse -File -Filter sherpa-onnx-vad.exe)
+          if ($app.Count -ne 1) { throw 'Missing unique installed entry point' }
+          $exe=[IO.Path]::GetRelativePath((Resolve-Path staging).Path,$app[0].FullName)
+          Invoke-WebRequest "$source/releases/download/asr-models/silero_vad.onnx" -OutFile staging/silero_vad.onnx
+          if ((Get-FileHash staging/silero_vad.onnx).Hash -ne '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6') { throw 'Official model hash mismatch' }
+          Invoke-WebRequest 'https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.3/LICENSE' -OutFile staging/LICENSE-sherpa-onnx.txt
+          Invoke-WebRequest 'https://raw.githubusercontent.com/snakers4/silero-vad/v6.0.0/LICENSE' -OutFile staging/LICENSE-silero-vad.txt
+          @('完整解压后在目录中打开 PowerShell。把 16 kHz 单声道 PCM 音频命名为 input.wav。', ('运行：& ".\' + $exe + '" --silero-vad-model=./silero_vad.onnx ./input.wav ./output.wav'), 'output.wav 是保留语音的输出。Windows x64，CPU 离线运行。') | Set-Content staging/使用说明.txt -Encoding utf8
+          $zip='Sherpa-ONNX-VAD-2.0.3-windows-x64.zip'
+          Compress-Archive staging/* "delivery/$zip"
+          Expand-Archive "delivery/$zip" '验收目录'
+          $env:VAD_FIXTURE=Join-Path (Get-Location) 'spoken.wav'
+          @'
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Speech
+          $voice=[System.Speech.Synthesis.SpeechSynthesizer]::new()
+          $format=[System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000,'Sixteen','Mono')
+          try {
+            $voice.SetOutputToWaveFile($env:VAD_FIXTURE,$format)
+            $voice.Speak('The quick brown fox jumped over the lazy dog. This sentence tests voice activity detection.')
+          } finally { $voice.Dispose() }
+          '@ | Set-Content fixture.ps1 -Encoding utf8
+          powershell.exe -NoProfile -File fixture.ps1
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path spoken.wav)) { throw 'Could not synthesize speech fixture' }
+          python -c "import wave; a=wave.open('spoken.wav','rb'); assert (a.getframerate(),a.getnchannels(),a.getsampwidth())==(16000,1,2); b=wave.open('验收目录/input.wav','wb'); b.setparams(a.getparams()); b.writeframes(bytes(96000)+a.readframes(a.getnframes())+bytes(96000)); b.close(); a.close()"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create speech with silence fixture' }
+          Push-Location '验收目录'
+          try {
+            & (Join-Path (Get-Location) $exe) --silero-vad-model=./silero_vad.onnx ./input.wav ./output.wav
+            if ($LASTEXITCODE -ne 0) { throw 'Cloud application run failed' }
+          } finally { Pop-Location }
+          $result=python -c "import wave; a=wave.open('验收目录/input.wav','rb'); b=wave.open('验收目录/output.wav','rb'); source=a.getnframes(); kept=b.getnframes(); assert b.getframerate()==16000 and 16000<kept<source-32000; print(f'{source} to {kept} PCM frames')"
+          if ($LASTEXITCODE -ne 0) { throw 'Output failed speech preservation and silence removal checks' }
+          $hash=(Get-FileHash "delivery/$zip").Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$hash;startup='Pass: loaded the Windows CPU release and ONNX model from the delivery ZIP';core="Pass: speech with padded silence was reduced ($result)";chinese='Pass: ran the extracted app in a Chinese working directory';category='ai';upstream='k2-fsa/sherpa-onnx';version='v2.0.3';publishedAt='2026-11-22T10:53:37Z'} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          $env:VAD_RESULT=$result
+          @'
+          Add-Type -AssemblyName System.Drawing
+          $image=[Drawing.Bitmap]::new(960,540)
+          $graphics=[Drawing.Graphics]::FromImage($image)
+          $title=[Drawing.Font]::new('Segoe UI',34)
+          $body=[Drawing.Font]::new('Segoe UI',19)
+          try {
+            $graphics.Clear([Drawing.Color]::MidnightBlue)
+            $graphics.DrawString('sherpa-onnx v2.0.3', $title, [Drawing.Brushes]::White, 62, 110)
+            $graphics.DrawString('Windows x64 | Offline voice activity detection', $body, [Drawing.Brushes]::LightSkyBlue, 66, 205)
+            $graphics.DrawString("Speech retained, silence reduced: $env:VAD_RESULT", $body, [Drawing.Brushes]::White, 66, 270)
+            $graphics.DrawString("GitHub Actions run $env:GITHUB_RUN_ID", $body, [Drawing.Brushes]::LightGray, 66, 400)
+            $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $graphics.Dispose(); $title.Dispose(); $body.Dispose(); $image.Dispose() }
+          '@ | Set-Content cover.ps1 -Encoding utf8
+          powershell.exe -NoProfile -File cover.ps1
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path delivery/cover.png)) { throw 'Cannot create evidence cover' }
+      - name: Upload tested delivery ZIP and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
