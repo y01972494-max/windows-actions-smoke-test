@@ -1,0 +1,71 @@
+name: Test Streamlink Windows delivery
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Verify official portable ZIP with a controlled HLS stream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='https://github.com/streamlink/windows-builds/releases/download/8.6.3-1/streamlink-8.6.3-1-py315-x86_64.zip'
+          $expected='3b1f1470d4b135080a8107ca2917379ca3ff5acadbcdc215568b79eea1450497'
+          Invoke-WebRequest $source -OutFile official.zip
+          if((Get-FileHash official.zip).Hash -ne $expected){throw 'Official asset SHA-256 mismatch'}
+          Expand-Archive official.zip staging
+          Invoke-WebRequest 'https://raw.githubusercontent.com/streamlink/streamlink/8.6.3/LICENSE' -OutFile staging/LICENSE-streamlink.txt
+          $app=@(Get-ChildItem staging -Recurse -File -Filter streamlink.exe)
+          if($app.Count -ne 1){throw 'Official archive has no unique Streamlink executable'}
+          $exe=[IO.Path]::GetRelativePath((Resolve-Path staging).Path,$app[0].FullName)
+          @('Streamlink 8.6.3 · Windows x64 · 便携版','完整解压后在该目录打开 PowerShell。',('输入：& ".\' + $exe + '" --output ".\直播.ts" "你的授权 HLS 地址" best'),'输出文件保存在当前目录。可按 Ctrl+C 结束直播保存。不同网站和网络条件的可用性受站点限制。') | Set-Content staging/使用说明.txt -Encoding utf8
+          New-Item -ItemType Directory delivery,fixture|Out-Null
+          $zip='Streamlink-8.6.3-windows-x64.zip'
+          Compress-Archive staging/* "delivery/$zip"
+          Expand-Archive "delivery/$zip" '验收目录'
+          $binary=Join-Path (Resolve-Path '验收目录').Path $exe
+          $version=(& $binary --version)-join ' '
+          if($LASTEXITCODE -ne 0 -or $version -notmatch 'streamlink 8\.6\.3'){throw 'Wrong executable startup/version'}
+          ffmpeg -nostdin -loglevel error -f lavfi -i 'color=color=blue:size=128x72:rate=25' -t 2 -c:v mpeg2video -f mpegts fixture/segment.ts
+          if($LASTEXITCODE -ne 0 -or !(Test-Path fixture/segment.ts)){throw 'Could not generate HLS fixture'}
+          @('#EXTM3U','#EXT-X-VERSION:3','#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-TARGETDURATION:2','#EXTINF:2.000,','segment.ts','#EXT-X-ENDLIST')|Set-Content fixture/live.m3u8 -Encoding ascii
+          $http=Start-Process python -ArgumentList '-m http.server 48736 --bind 127.0.0.1 --directory fixture' -WindowStyle Hidden -PassThru
+          try {
+            $ready=$false
+            foreach($attempt in 1..20){try{$ready=(Invoke-WebRequest 'http://127.0.0.1:48736/live.m3u8' -TimeoutSec 2).StatusCode -eq 200}catch{Start-Sleep -Milliseconds 300};if($ready){break}}
+            if(!$ready){throw 'Fixture HTTP server did not start'}
+            $output=Join-Path (Resolve-Path '验收目录').Path '直播样例.ts'
+            & $binary --output $output 'hls://http://127.0.0.1:48736/live.m3u8' best
+            if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $output) -or (Get-FileHash -LiteralPath $output).Hash -ne (Get-FileHash fixture/segment.ts).Hash){throw 'HLS capture did not match the segment bytes'}
+            $length=(Get-Item -LiteralPath $output).Length
+          } finally {if(!$http.HasExited){Stop-Process -Id $http.Id}}
+          $hash=(Get-FileHash "delivery/$zip").Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$hash;startup='Pass: started the executable extracted from the final ZIP and verified version 8.6.3';core="Pass: downloaded an HLS segment through Streamlink and verified all $length output bytes";chinese='Pass: captured the HLS stream to an exact Chinese file name under a Chinese directory';category='live';upstream='streamlink/streamlink';version='8.6.3';publishedAt='2026-10-29T18:58:33Z'} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          $env:RESULT_LINE="HLS capture matched source SHA-256 ($length bytes)"
+          @'
+          Add-Type -AssemblyName System.Drawing
+          $image=[Drawing.Bitmap]::new(960,540)
+          $graphics=[Drawing.Graphics]::FromImage($image)
+          $title=[Drawing.Font]::new('Segoe UI',34)
+          $body=[Drawing.Font]::new('Segoe UI',19)
+          try {
+            $graphics.Clear([Drawing.Color]::MidnightBlue)
+            $graphics.DrawString('Streamlink 8.6.3', $title, [Drawing.Brushes]::White, 62, 110)
+            $graphics.DrawString('Windows x64 | Portable HLS capture', $body, [Drawing.Brushes]::LightSkyBlue, 66, 205)
+            $graphics.DrawString($env:RESULT_LINE, $body, [Drawing.Brushes]::White, 66, 270)
+            $graphics.DrawString("GitHub Actions run $env:GITHUB_RUN_ID", $body, [Drawing.Brushes]::LightGray, 66, 400)
+            $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $graphics.Dispose(); $title.Dispose(); $body.Dispose(); $image.Dispose() }
+          '@ | Set-Content cover.ps1 -Encoding utf8
+          powershell.exe -NoProfile -File cover.ps1
+          if($LASTEXITCODE -ne 0 -or !(Test-Path delivery/cover.png)){throw 'Missing cloud evidence cover'}
+      - name: Upload tested delivery ZIP and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
