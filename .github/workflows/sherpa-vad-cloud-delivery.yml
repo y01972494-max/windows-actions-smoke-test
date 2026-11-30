@@ -24,7 +24,7 @@ jobs:
           Invoke-WebRequest "$source/releases/download/asr-models/silero_vad.onnx" -OutFile staging/silero_vad.onnx
           if ((Get-FileHash staging/silero_vad.onnx).Hash -ne '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6') { throw 'Official model hash mismatch' }
           Invoke-WebRequest 'https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.3/LICENSE' -OutFile staging/LICENSE-sherpa-onnx.txt
-          Invoke-WebRequest 'https://raw.githubusercontent.com/snakers4/silero-vad/v6.0.0/LICENSE' -OutFile staging/LICENSE-silero-vad.txt
+          Invoke-WebRequest 'https://raw.githubusercontent.com/snakers4/silero-vad/v6.0/LICENSE' -OutFile staging/LICENSE-silero-vad.txt
           @('完整解压后在目录中打开 PowerShell。把 16 kHz 单声道 PCM 音频命名为 input.wav。', ('运行：& ".\' + $exe + '" --silero-vad-model=./silero_vad.onnx ./input.wav ./output.wav'), 'output.wav 是保留语音的输出。Windows x64，CPU 离线运行。') | Set-Content staging/使用说明.txt -Encoding utf8
           $zip='Sherpa-ONNX-VAD-2.0.3-windows-x64.zip'
           Compress-Archive staging/* "delivery/$zip"
