@@ -1,0 +1,111 @@
+name: Ten Windows app smoke tests
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ten-windows-apps.yml'
+permissions: {}
+jobs:
+  test:
+    name: ${{ matrix.app }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [kustomize, jq, yq, fd, ripgrep, bat, delta, fzf, dust, zoxide]
+    steps:
+      - name: Verify official package and test core functionality
+        shell: pwsh
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $samples = @{
+            kustomize = 'kubernetes-sigs/kustomize|kustomize/v5.8.3|kustomize_v5.8.3_windows_amd64.zip|763c4040ff01435bfce39661072452ebdf1cf2808bb91f5708ab4420834fbd42|kustomize.exe'
+            jq = 'jqlang/jq|jq-1.8.2|jq-windows-amd64.exe|a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627|jq-windows-amd64.exe'
+            yq = 'mikefarah/yq|v4.54.3|yq_windows_amd64.exe|066ea0a09a282e47588ec1e1867280ff5ede458f7183617a2d99012e4e34f18a|yq_windows_amd64.exe'
+            fd = 'sharkdp/fd|v10.5.2|fd-v10.5.2-x86_64-pc-windows-msvc.zip|7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6|fd.exe'
+            ripgrep = 'BurntSushi/ripgrep|16.0.0|ripgrep-16.0.0-x86_64-pc-windows-msvc.zip|f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931|rg.exe'
+            bat = 'sharkdp/bat|v0.27.0|bat-v0.27.0-x86_64-pc-windows-msvc.zip|3c0b0a9765bd4679de82a1f2772c522025eea5a1de5f7b97c6fa119c25721b1b|bat.exe'
+            delta = 'dandavison/delta|0.23.0|delta-0.23.0-x86_64-pc-windows-msvc.zip|8dafc839dec532f0c6aab7cbbdb346d61f86774f27a910e0d3ecc1e36a5c2423|delta.exe'
+            fzf = 'junegunn/fzf|v0.75.0|fzf-0.75.0-windows_amd64.zip|e3fb809d48094bea7f9f4df03b2fea33ae6e28a6cd32fdad9970cd79e1103901|fzf.exe'
+            dust = 'bootandy/dust|v1.2.8|dust-v1.2.8-x86_64-pc-windows-msvc.zip|adfbdab0765c72e5e3a8c43ae9e92f4076cdb30c6364b68817301fb85fe44ecd|dust.exe'
+            zoxide = 'ajeetdsouza/zoxide|v0.10.0|zoxide-0.10.0-x86_64-pc-windows-msvc.zip|f465ae548f8754c8e7edbc60b45fbf58c92bfe123db83d790252d6810fa5daf1|zoxide.exe'
+          }
+          $repo, $tag, $asset, $expectedHash, $entry = $samples[$env:APP].Split('|')
+          $root = Join-Path $env:RUNNER_TEMP $env:APP
+          $fixture = Join-Path $root 'fixture'
+          $null = New-Item -ItemType Directory -Path $fixture -Force
+          $package = Join-Path $root $asset
+          Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$tag/$asset" -OutFile $package
+          $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+          if ($hash -ne $expectedHash) { throw 'Package SHA-256 mismatch' }
+          if ($asset.EndsWith('.zip')) {
+            $payload = Join-Path $root 'payload'
+            Expand-Archive -LiteralPath $package -DestinationPath $payload
+            $matches = @(Get-ChildItem -LiteralPath $payload -File -Recurse -Filter $entry)
+            if ($matches.Count -ne 1) { throw "Expected one $entry in $asset" }
+            $exe = $matches[0].FullName
+          } else { $exe = $package }
+          Set-Location -LiteralPath $fixture
+          Set-Content -LiteralPath 'sample.txt' -Value @('alpha','beta needle','gamma')
+          $mode = 'exact'
+          switch ($env:APP) {
+            kustomize {
+              Set-Content 'kustomization.yaml' @('apiVersion: kustomize.config.k8s.io/v1beta1','kind: Kustomization','namePrefix: demo-','resources: [config.yaml]')
+              Set-Content 'config.yaml' @('apiVersion: v1','kind: ConfigMap','metadata:','  name: example')
+              $output = & $exe build .
+              $expected = '  name: demo-example'
+            }
+            jq {
+              $output = '{"items":[2,3,5]}' | & $exe -r '.items | add'
+              $expected = '10'
+            }
+            yq {
+              Set-Content 'values.yaml' @('service:','  port: 8080')
+              $output = & $exe '.service.port' 'values.yaml'
+              $expected = '8080'
+            }
+            fd {
+              $output = & $exe --type f --glob 'sample.txt' .
+              $expected = 'sample.txt$'
+              $mode = 'regex'
+            }
+            ripgrep {
+              $output = & $exe --line-number 'needle' 'sample.txt'
+              $expected = '2:beta needle'
+            }
+            bat {
+              $output = & $exe --plain --color never --paging never --line-range '2:2' 'sample.txt'
+              $expected = 'beta needle'
+            }
+            delta {
+              $patch = @('diff --git a/sample.txt b/sample.txt','--- a/sample.txt','+++ b/sample.txt','@@ -1 +1 @@','-old_value','+new_value')
+              $output = $patch | & $exe --color-only --paging never
+              $expected = 'new_value'
+              $mode = 'regex'
+            }
+            fzf {
+              $output = 'alpha','beta needle','gamma' | & $exe --filter needle
+              $expected = 'beta needle'
+            }
+            dust {
+              $output = & $exe .
+              $expected = 'sample[.]txt'
+              $mode = 'regex'
+            }
+            zoxide {
+              $env:_ZO_DATA_DIR = (New-Item -ItemType Directory -Path (Join-Path $root 'zdata')).FullName
+              $destination = (New-Item -ItemType Directory -Path 'unique-smoke-folder').FullName
+              & $exe add $destination
+              if ($LASTEXITCODE -ne 0) { throw 'zoxide add failed' }
+              $output = & $exe query 'unique-smoke-folder'
+              $expected = $destination
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Executable exit code: $LASTEXITCODE" }
+          if ($mode -eq 'exact' -and @($output) -cnotcontains $expected) { throw "Missing expected output: $expected" }
+          if ($mode -eq 'regex' -and ($output -join [Environment]::NewLine) -cnotmatch $expected) { throw "Missing expected output: $expected" }
+          "PASS $env:APP $tag SHA256=$hash"
+          $output
