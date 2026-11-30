@@ -98,7 +98,12 @@ jobs:
               & "$env:ProgramFiles\7-Zip\7z.exe" x $package "-o$payload" -y | Out-Null
               Require ($LASTEXITCODE -eq 0) 'Could not unpack the 7z package'
             }
-            $apps = @(Get-ChildItem $payload -File -Recurse -Filter $entry)
+            if ($env:APP -eq 'audacity') {
+              $folder = Get-ChildItem -LiteralPath $payload -Directory | Where-Object { Test-Path -LiteralPath ([IO.Path]::Combine($_.FullName,'bin',$entry)) }
+              Require (@($folder).Count -eq 1) 'Audacity release folder was not uniquely identified'
+              Rename-Item -LiteralPath $folder.FullName -NewName 'audacity-portable'
+            }
+            $apps = @(Get-ChildItem -LiteralPath $payload -File -Recurse -Filter $entry)
             Require ($apps.Count -eq 1) "Expected one application entry $entry"
             $exe = $apps[0].FullName
           }
