@@ -1,0 +1,55 @@
+name: Kustomize Windows smoke test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/kustomize-windows-smoke.yml'
+
+permissions: {}
+
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Check the upstream ZIP and generate a ConfigMap
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('kustomize-smoke-' + [guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $root
+          $zip = Join-Path $root 'kustomize.zip'
+          $url = 'https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_windows_amd64.zip'
+          $expectedHash = '763c4040ff01435bfce39661072452ebdf1cf2808bb91f5708ab4420834fbd42'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          if ($hash -ne $expectedHash) { throw "Unexpected ZIP SHA-256: $hash" }
+          $app = Join-Path $root 'app'
+          Expand-Archive -LiteralPath $zip -DestinationPath $app
+          $exe = Join-Path $app 'kustomize.exe'
+          $fixture = Join-Path $root 'fixture'
+          $null = New-Item -ItemType Directory -Path $fixture
+          @'
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          namePrefix: demo-
+          resources:
+            - config.yaml
+          '@ | Set-Content (Join-Path $fixture 'kustomization.yaml') -Encoding utf8
+          @'
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: example
+          data:
+            message: 中文配置示例
+          '@ | Set-Content (Join-Path $fixture 'config.yaml') -Encoding utf8
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          $output = @(& $exe build $fixture)
+          if ($LASTEXITCODE -ne 0) { throw "Kustomize exited with $LASTEXITCODE" }
+          foreach ($line in 'kind: ConfigMap', '  name: demo-example', '  message: 中文配置示例') {
+              if ($output -cnotcontains $line) { throw "Missing manifest line: $line" }
+          }
+          "ZIP SHA-256: $hash"
+          $output
