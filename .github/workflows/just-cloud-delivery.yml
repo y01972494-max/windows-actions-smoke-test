@@ -1,0 +1,79 @@
+name: Build test and deliver just for Windows
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/just-cloud-delivery.yml'
+permissions: {}
+jobs:
+  verify-delivery:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Collect official release and prepare the delivery ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $null = New-Item -ItemType Directory -Path work,delivery
+          $source = 'work/just-1.59.0-x86_64-pc-windows-msvc.zip'
+          Invoke-WebRequest 'https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-pc-windows-msvc.zip' -OutFile $source
+          if ((Get-FileHash $source).Hash -ne '9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0') { throw 'Official ZIP SHA-256 mismatch' }
+          $recipe = @'
+          import zipfile
+          source = 'work/just-1.59.0-x86_64-pc-windows-msvc.zip'
+          target = 'delivery/just-1.59.0-windows-x64.zip'
+          readme = '''# just 1.59.0 Windows x64 便携版
+          解压 ZIP 后，在 PowerShell 进入解压目录，执行 .\just.exe --version。
+          新建 justfile，写入以下三行。任务命令行用四个空格缩进。
+
+          set shell := ["cmd.exe", "/d", "/c"]
+          hello:
+              @echo TASK_OK
+
+          在当前目录执行 .\just.exe --list 查看任务，再执行 .\just.exe hello，输出 TASK_OK。
+          just 会执行 justfile 中的命令，只运行来源可信且已核对内容的任务文件。
+          原包内 LICENSE 随包保留。项目源码 https://github.com/casey/just/tree/1.59.0
+          '''
+          with zipfile.ZipFile(source) as upstream, zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED) as final:
+              for entry in upstream.infolist():
+                  final.writestr(entry, upstream.read(entry))
+              guide = zipfile.ZipInfo('README-使用教程.md', (2026, 10, 15, 0, 0, 0))
+              final.writestr(guide, readme.encode('utf-8'))
+          '@
+          Set-Content -LiteralPath 'work/pack.py' -Value $recipe -Encoding utf8
+          python work/pack.py
+          if ($LASTEXITCODE -ne 0) { throw 'Package generation failed' }
+      - name: Test startup recipe execution and Chinese output from the final ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $final = 'delivery/just-1.59.0-windows-x64.zip'
+          $hash = (Get-FileHash -LiteralPath $final).Hash.ToLowerInvariant()
+          Expand-Archive -LiteralPath $final -DestinationPath 'work/extracted'
+          $work = (Resolve-Path 'work/extracted').Path
+          Push-Location -LiteralPath $work
+          try {
+            $version = & .\just.exe --version
+            if ($LASTEXITCODE -ne 0 -or $version -ne 'just 1.59.0') { throw "Unexpected version: $version" }
+            Set-Content -LiteralPath 'justfile' -Value @('set shell := ["cmd.exe", "/d", "/c"]','run-task:','    @echo TASK_OK','check-chinese:','    @type sample.txt') -Encoding ascii
+            [IO.File]::WriteAllText((Join-Path $work 'sample.txt'),'中文示例',[Text.UTF8Encoding]::new($false))
+            $list = @(& .\just.exe --list)
+            if ($LASTEXITCODE -ne 0 -or ($list -join ' ') -notmatch 'run-task') { throw 'Recipe list did not contain run-task' }
+            $result = & .\just.exe run-task
+            if ($LASTEXITCODE -ne 0 -or $result -ne 'TASK_OK') { throw 'Unexpected core recipe output' }
+            cmd.exe /d /c '.\just.exe check-chinese > chinese.txt'
+            if ($LASTEXITCODE -ne 0) { throw 'Chinese recipe returned an error' }
+            $chinese = [IO.File]::ReadAllText((Join-Path $work 'chinese.txt'), [Text.Encoding]::UTF8).Trim()
+            if ($chinese -cne '中文示例') { throw "Unexpected Chinese output: $chinese" }
+          } finally { Pop-Location }
+          if ((Get-FileHash -LiteralPath $final).Hash.ToLowerInvariant() -ne $hash) { throw 'Delivery ZIP changed during testing' }
+          "$hash  just-1.59.0-windows-x64.zip" | Set-Content 'delivery/SHA256SUMS.txt' -Encoding ascii
+          [ordered]@{runId=$env:GITHUB_RUN_ID;runner=$env:RUNNER_OS;packageSha256=$hash;startup=$version;core=$result;chinese=$chinese} | ConvertTo-Json | Set-Content 'delivery/cloud-tests.json' -Encoding utf8
+          "PASS $version | recipe=$result | Chinese=$chinese | final ZIP SHA-256=$hash"
+      - name: Publish only the successfully tested delivery files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: just-1.59.0-windows-x64-tested
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
