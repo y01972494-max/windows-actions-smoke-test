@@ -14,6 +14,26 @@ jobs:
     env:
       WAREHOUSE_TAG: ${{ inputs.release_tag }}
     steps:
+      - name: Check Windows C++ build and runtime tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (!(Test-Path -LiteralPath $vswhere)) { throw 'Environment missing Visual Studio Installer' }
+          $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Environment missing Visual Studio 2022 x64 C++ build tools' }
+          $cmake = Get-Command cmake.exe -CommandType Application -ErrorAction Stop
+          $version = (& $cmake.Source --version | Select-Object -First 1)
+          if ($version -notmatch 'cmake version (\d+\.\d+\.\d+)' -or [version]$Matches[1] -lt [version]'3.22.0') { throw 'Environment requires CMake 3.22 or later' }
+          $zip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          if (!(Test-Path -LiteralPath $zip)) { throw 'Environment missing 7-Zip archive extractor' }
+          $redistRoot = Join-Path $vs 'VC\Redist\MSVC'
+          $redist = Get-ChildItem -LiteralPath $redistRoot -Directory |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'x64/Microsoft.VC143.CRT/vcruntime140.dll') } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$redist) { throw 'Environment missing x64 Visual C++ redistributable files' }
+          "WAREHOUSE_CRT_ROOT=$($redist.FullName)" | Out-File -Encoding utf8 -Append $env:GITHUB_ENV
+          "WAREHOUSE_TOOLSET=Visual Studio 2022 x64; $version; VC redist $($redist.Name)" | Out-File -Encoding utf8 -Append $env:GITHUB_ENV
       - name: Verify, package and test the official Windows build
         shell: pwsh
         run: |
@@ -83,21 +103,38 @@ jobs:
           Get-ChildItem vendor -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE|COPYING)' } |
             ForEach-Object -Begin { $i=0 } -Process { Copy-Item $_.FullName "staging/upstream-notice-$i-$($_.Name)"; $i++ }
           @('ncnn CPU 神经网络推理示例', '完整解压 ZIP，在目录中运行 运行示例.exe。', '在终端运行时应输出 0 0 3。',
-            '运行库要求 Microsoft Visual C++ x64 运行库。sample.cpp 是可复查示例，修改重编需要自行安装开发工具和同版本 SDK。') |
+            '随包包含应用本地的 VC++ 运行 DLL，请保持文件完整。sample.cpp 是可复查示例，修改重编需要自行安装开发工具和同版本 SDK。') |
             Set-Content staging/使用说明.txt -Encoding utf8
+          $crt = Join-Path $env:WAREHOUSE_CRT_ROOT 'x64/Microsoft.VC143.CRT'
+          $openmp = Join-Path $env:WAREHOUSE_CRT_ROOT 'x64/Microsoft.VC143.OpenMP'
+          $allowed = @('concrt140.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll',
+            'msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll','vcruntime140.dll','vcruntime140_1.dll')
+          $items = @(Get-ChildItem -LiteralPath $crt -File | Where-Object { $_.Name -in $allowed })
+          if ($items.Name -notcontains 'msvcp140.dll' -or $items.Name -notcontains 'vcruntime140.dll') {
+            throw 'Could not assemble the application-local Visual C++ runtime'
+          }
+          $ompRuntime = Join-Path $openmp 'vcomp140.dll'
+          if (Test-Path -LiteralPath $ompRuntime) { $items += Get-Item -LiteralPath $ompRuntime }
+          $items | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination staging }
+          @($env:WAREHOUSE_TOOLSET, 'Microsoft Visual C++ redistributable files',
+            'https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files',
+            ($items | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion)" })) |
+            Set-Content staging/运行依赖清单.txt -Encoding utf8
           $package = "ncnn-$tag-win-x64.zip"
           [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path, (Join-Path (Resolve-Path delivery).Path $package))
           Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
           Push-Location '中文验收目录'
+          $oldPath = $env:PATH
+          $env:PATH = (Resolve-Path .).Path + ";" + (Join-Path $env:windir "System32")
           try {
             $result = & .\运行示例.exe
             if ($LASTEXITCODE -ne 0 -or $result -notcontains 'ReLU expected output: 0 0 3') { throw 'Final ZIP failed the expected numeric output' }
-          } finally { Pop-Location }
+          } finally { $env:PATH = $oldPath; Pop-Location }
           $digest = (Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
           "$digest  $package" | Set-Content delivery/SHA256SUMS.txt -Encoding ascii
           @{runId=$env:GITHUB_RUN_ID;packageSha256=$digest;startup='Pass: final ZIP sample executable started';
             core='Pass: ReLU expected output: 0 0 3';chinese='Pass: ran final ZIP from a Chinese working directory';
-            category='ai';upstream=$upstream;version=$tag;publishedAt=$release.published_at} |
+            environment=$env:WAREHOUSE_TOOLSET;category='ai';upstream=$upstream;version=$tag;publishedAt=$release.published_at} |
             ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
           $env:WAREHOUSE_TITLE = "ncnn $tag"
           $env:WAREHOUSE_RESULT = 'ReLU expected output: 0 0 3'
