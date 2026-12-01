@@ -84,7 +84,7 @@ jobs:
               } else {
                   $legacy=([string]$meta.info.license).Trim()
                   $claims=$legacy -cin $allowed
-                  if(!$claims -and $legacy -cin @('','MIT License') -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: MIT License'){$claims='MIT'}
+                  if(!$claims -and $legacy -iin @('','MIT License') -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: MIT License'){$claims='MIT'}
               }
               if(!$claims -and !$meta.info.license_expression -and $meta.info.license -ceq 'PSFL' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Python Software Foundation License'){$claims='PSF-2.0'}
               $reviewed=@{
