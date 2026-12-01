@@ -52,7 +52,7 @@ jobs:
           $release=Invoke-RestMethod "https://api.github.com/repos/$upstream/releases/tags/$tag" -Headers $headers
           if($release.tag_name -cne $tag -or $release.draft -or $release.prerelease){throw 'Unverified release'}
           $repo=Invoke-RestMethod "https://api.github.com/repos/$upstream" -Headers $headers
-          $topics=@{ai=@('machine-learning','natural-language-processing','speech-recognition','word-segmentation');ecommerce=@('ecommerce','shopping-cart');'short-video'=@('video-editing','video-processing','video');live=@('live-streaming','streaming-video','livestream')}
+          $topics=@{ai=@('machine-learning','natural-language-processing','speech-recognition','word-segmentation','llm','computer-vision','text-to-speech','speech-to-text');ecommerce=@('ecommerce','shopping-cart','e-commerce');'short-video'=@('video-editing','video-processing','video','video-encoding','video-editor');live=@('live-streaming','streaming-video','livestream','live-stream')}
           if($repo.full_name -ine $upstream -or $repo.fork -or $repo.archived -or $repo.private -or $repo.stargazers_count -lt 1000 -or $repo.license.spdx_id -cnotin @('MIT','BSD-2-Clause','BSD-3-Clause','Apache-2.0') -or !@($repo.topics|Where-Object {$_ -in $topics[$category]}).Count){throw 'Repository source or category mismatch'}
           [IO.File]::WriteAllBytes((Join-Path $PWD 'declared-distribution.py'),[Convert]::FromBase64String('IiIiUmVhZCBzdGF0aWMgcGFja2FnaW5nIGRlY2xhcmF0aW9ucyBmcm9tIGFuIG9mZmljaWFsIHRhZ2dlZCB0cmVlIHdpdGhvdXQgcnVubmluZyB0aGVtLiIiIgppbXBvcnQgYXN0CmltcG9ydCBjb25maWdwYXJzZXIKaW1wb3J0IHBhdGhsaWIKaW1wb3J0IHJlCmltcG9ydCBzeXMKaW1wb3J0IHRvbWxsaWIKaW1wb3J0IHVybGxpYi5lcnJvcgppbXBvcnQgdXJsbGliLnJlcXVlc3QKCgpkZWYgcHJvamVjdF9uYW1lKGZpbGUsIGRhdGEpOgogICAgaWYgZmlsZSA9PSAicHlwcm9qZWN0LnRvbWwiOgogICAgICAgIGRvYyA9IHRvbWxsaWIubG9hZHMoZGF0YS5kZWNvZGUoInV0Zi04LXNpZyIpKQogICAgICAgIHJldHVybiBkb2MuZ2V0KCJwcm9qZWN0Iiwge30pLmdldCgibmFtZSIpIG9yIGRvYy5nZXQoInRvb2wiLCB7fSkuZ2V0KCJwb2V0cnkiLCB7fSkuZ2V0KCJuYW1lIikKICAgIGlmIGZpbGUgPT0gInNldHVwLmNmZyI6CiAgICAgICAgY2ZnID0gY29uZmlncGFyc2VyLkNvbmZpZ1BhcnNlcihpbnRlcnBvbGF0aW9uPU5vbmUpCiAgICAgICAgY2ZnLnJlYWRfc3RyaW5nKGRhdGEuZGVjb2RlKCJ1dGYtOC1zaWciKSkKICAgICAgICByZXR1cm4gY2ZnLmdldCgibWV0YWRhdGEiLCAibmFtZSIsIGZhbGxiYWNrPU5vbmUpCiAgICBuYW1lcyA9IHNldCgpCiAgICBmb3Igbm9kZSBpbiBhc3Qud2Fsayhhc3QucGFyc2UoZGF0YSkpOgogICAgICAgIGlmIG5vdCBpc2luc3RhbmNlKG5vZGUsIGFzdC5DYWxsKToKICAgICAgICAgICAgY29udGludWUKICAgICAgICBmbiA9IG5vZGUuZnVuYwogICAgICAgIGlmIG5vdCAoaXNpbnN0YW5jZShmbiwgYXN0Lk5hbWUpIGFuZCBmbi5pZCA9PSAic2V0dXAiIG9yCiAgICAgICAgICAgICAgICBpc2luc3RhbmNlKGZuLCBhc3QuQXR0cmlidXRlKSBhbmQgaXNpbnN0YW5jZShmbi52YWx1ZSwgYXN0Lk5hbWUpIGFuZAogICAgICAgICAgICAgICAgZm4udmFsdWUuaWQgPT0gInNldHVwdG9vbHMiIGFuZCBmbi5hdHRyID09ICJzZXR1cCIpOgogICAgICAgICAgICBjb250aW51ZQogICAgICAgIG5hbWVzLnVwZGF0ZShrdy52YWx1ZS52YWx1ZSBmb3Iga3cgaW4gbm9kZS5rZXl3b3JkcyBpZiBrdy5hcmcgPT0gIm5hbWUiIGFuZAogICAgICAgICAgICAgICAgICAgICBpc2luc3RhbmNlKGt3LnZhbHVlLCBhc3QuQ29uc3RhbnQpIGFuZCBpc2luc3RhbmNlKGt3LnZhbHVlLnZhbHVlLCBzdHIpKQogICAgcmV0dXJuIG5hbWVzLnBvcCgpIGlmIGxlbihuYW1lcykgPT0gMSBlbHNlIE5vbmUKCgpkZWYgY2Fub25pY2FsKG5hbWUpOgogICAgcmV0dXJuIHJlLnN1YihyIlstXy5dKyIsICItIiwgbmFtZSkubG93ZXIoKQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICB1cHN0cmVhbSwgdGFnLCBkaXN0ID0gc3lzLmFyZ3ZbMTpdCiAgICBmb3IgcHJlZml4IGluICgiIiwgInB5dGhvbi8iKToKICAgICAgICBmb3IgZmlsZSBpbiAoInB5cHJvamVjdC50b21sIiwgInNldHVwLmNmZyIsICJzZXR1cC5weSIpOgogICAgICAgICAgICBzb3VyY2UgPSBmImh0dHBzOi8vcmF3LmdpdGh1YnVzZXJjb250ZW50LmNvbS97dXBzdHJlYW19L3t0YWd9L3twcmVmaXh9e2ZpbGV9IgogICAgICAgICAgICB0cnk6CiAgICAgICAgICAgICAgICB3aXRoIHVybGxpYi5yZXF1ZXN0LnVybG9wZW4oc291cmNlLCB0aW1lb3V0PTEyKSBhcyByZXNwb25zZToKICAgICAgICAgICAgICAgICAgICBkYXRhID0gcmVzcG9uc2UucmVhZCg1MTJfMDAxKQogICAgICAgICAgICBleGNlcHQgdXJsbGliLmVycm9yLkhUVFBFcnJvciBhcyBlcnJvcjoKICAgICAgICAgICAgICAgIGlmIGVycm9yLmNvZGUgPT0gNDA0OgogICAgICAgICAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgICAgICAgICByYWlzZQogICAgICAgICAgICBpZiBsZW4oZGF0YSkgPiA1MTJfMDAwOgogICAgICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigiUGFja2FnaW5nIGRlY2xhcmF0aW9uIHRvbyBsYXJnZSIpCiAgICAgICAgICAgIG5hbWUgPSBwcm9qZWN0X25hbWUoZmlsZSwgZGF0YSkKICAgICAgICAgICAgaWYgbmFtZSBhbmQgY2Fub25pY2FsKG5hbWUpID09IGNhbm9uaWNhbChkaXN0KToKICAgICAgICAgICAgICAgIHByaW50KGYie3ByZWZpeH17ZmlsZX0gZGVjbGFyZXMge25hbWV9IikKICAgICAgICAgICAgICAgIHN5cy5leGl0KDApCiAgICBzeXMuZXhpdCgiVGhlIG9mZmljaWFsIHRhZ2dlZCBzb3VyY2UgZG9lcyBub3QgZGVjbGFyZSB0aGlzIGRpc3RyaWJ1dGlvbiIpCg=='))
           & python -I -S declared-distribution.py $upstream $tag $dist
@@ -70,6 +70,7 @@ jobs:
           Add-Content staging/runtime/python312._pth 'libs' -Encoding ascii
           & python -m pip --isolated install --only-binary=:all: --no-compile --disable-pip-version-check --index-url https://pypi.org/simple --target staging/runtime/libs --report resolved.json "${dist}==$version"
           if($LASTEXITCODE -ne 0){throw 'Failed to assemble binary-only dependency set'}
+          $licenseReview=[Collections.Generic.List[string]]::new()
           $lock=foreach($dep in ((Get-Content -Raw resolved.json|ConvertFrom-Json).install)){
               $url=[uri]$dep.download_info.url
               $hash=$dep.download_info.archive_info.hashes.sha256
@@ -83,8 +84,10 @@ jobs:
                   $claims=$terms.Count -ge 1 -and !@($terms|Where-Object {$_ -cnotin $allowed}).Count
               } else {
                   $legacy=([string]$meta.info.license).Trim()
-                  $claims=$legacy -cin $allowed
+                  $terms=$legacy -csplit '\s+(?:AND|OR)\s+'
+                  $claims=$terms.Count -ge 1 -and !@($terms|Where-Object {$_ -cnotin $allowed}).Count
                   if(!$claims -and $legacy -iin @('','MIT License') -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: MIT License'){$claims='MIT'}
+                  if(!$claims -and $legacy -cin @('Apache 2.0','Apache License 2.0') -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Apache Software License'){$claims='Apache-2.0'}
               }
               if(!$claims -and !$meta.info.license_expression -and $meta.info.license -ceq 'PSFL' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Python Software Foundation License'){$claims='PSF-2.0'}
               $reviewed=@{
@@ -93,6 +96,10 @@ jobs:
                   'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
               }
               $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
+              if(!$claims -and $key -ceq 'jinja2/3.1.6' -and $hash -ceq '85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67' -and $meta.info.project_urls.Source -ceq 'https://github.com/pallets/jinja/'){
+                  $notices=@(Get-ChildItem 'staging/runtime/libs/jinja2-3.1.6.dist-info' -Recurse -File -Filter 'LICENSE*' | Where-Object {(Get-FileHash -LiteralPath $_.FullName).Hash -ceq '3B49DCEE4105EB37BAC10FAF1BE260408FE85D252B8E9DF2E0979FC1E094437B'})
+                  if($notices.Count -eq 1){$claims='BSD-3-Clause'}
+              }
               if($key -ceq 'certifi/2026.11.20'){
                   if($hash -cne '7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f' -or $meta.info.license -cne 'MPL-2.0' -or $meta.info.project_urls.Source -cne 'https://github.com/certifi/python-certifi'){throw 'Unexpected Certifi wheel or publisher metadata'}
                   $claims=$false
@@ -107,9 +114,10 @@ jobs:
                   ("$key  "+$sdist[0].url+"  SHA-256: "+$reviewed[$key]) | Add-Content -LiteralPath (Join-Path 'staging/依赖源码' '来源.txt') -Encoding utf8
                   $claims=$true
               }
-              if(!$claims){throw ("Distribution requires individual license review: "+$dep.metadata.name)}
+              if(!$claims){$licenseReview.Add($key)}
               "$($dep.metadata.name)==$($dep.metadata.version)  sha256:$hash  $url"
           }
+          if($licenseReview.Count){throw ("Distribution requires individual license review: "+(($licenseReview|Sort-Object -Unique) -join ", "))}
           $lock|Set-Content staging/依赖清单.txt -Encoding utf8
           $license=Invoke-RestMethod "https://api.github.com/repos/$upstream/license?ref=$tag" -Headers $headers
           if($license.encoding -ne 'base64' -or !$license.content){throw 'Tagged source license not found'}
