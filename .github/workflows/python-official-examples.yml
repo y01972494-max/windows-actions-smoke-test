@@ -87,6 +87,20 @@ jobs:
                   if(!$claims -and $legacy -cin @('','MIT License') -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: MIT License'){$claims='MIT'}
               }
               if(!$claims -and !$meta.info.license_expression -and $meta.info.license -ceq 'PSFL' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Python Software Foundation License'){$claims='PSF-2.0'}
+              $reviewed=@{
+                  'colorama/0.4.6'='08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44'
+                  'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
+              }
+              $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
+              if(!$claims -and $reviewed.ContainsKey($key)){
+                  $sdist=@($meta.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.digests.sha256 -ceq $reviewed[$key]})
+                  if($sdist.Count -ne 1 -or ([uri]$sdist[0].url).Host -cne 'files.pythonhosted.org'){throw 'Approved corresponding source unavailable'}
+                  $null=New-Item -ItemType Directory -Path staging/依赖源码 -Force
+                  $sourcePath=Join-Path 'staging/依赖源码' ($key.Replace('/','-')+'.tar.gz')
+                  Invoke-WebRequest $sdist[0].url -OutFile $sourcePath
+                  if((Get-FileHash $sourcePath).Hash -ine $reviewed[$key]){throw 'Corresponding source digest mismatch'}
+                  $claims=$true
+              }
               if(!$claims){throw ("Distribution requires individual license review: "+$dep.metadata.name)}
               "$($dep.metadata.name)==$($dep.metadata.version)  sha256:$hash  $url"
           }
