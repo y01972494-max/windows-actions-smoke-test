@@ -1,0 +1,220 @@
+name: Portable Windows delivery for mediamtx
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Official stable release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - name: Verify official release and build delivery ZIP
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLIC_API_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          [CmdletBinding()]
+          param(
+              [Parameter(Mandatory)]
+              [ValidateSet('DotNetDesktop', 'DotNet', 'Python', 'Node', 'Java', 'FFmpeg', 'WebView2')]
+              [string]$Runtime,
+          
+              [Parameter(Mandatory)]
+              [version]$MinimumVersion,
+          
+              [Parameter(Mandatory)]
+              [string]$ReportPath
+          )
+          
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          
+          function Invoke-VersionCommand {
+              param([string]$Executable, [string]$Argument)
+          
+              $tool = Get-Command $Executable -CommandType Application -ErrorAction Stop | Select-Object -First 1
+              $output = & $tool.Source $Argument 2>&1
+              if ($LASTEXITCODE -ne 0) {
+                  throw "$Executable $Argument exited with code $LASTEXITCODE"
+              }
+              $output -join "`n"
+          }
+          
+          function Get-ReportedVersion {
+              param([string]$Output, [string]$Pattern)
+          
+              $match = [regex]::Match($Output, $Pattern, [Text.RegularExpressions.RegexOptions]::Multiline)
+              if (!$match.Success) {
+                  throw "The $Runtime command did not report a recognized release version"
+              }
+              $version = [version]$match.Groups[1].Value
+              if ($version.Build -lt 0) { return [version]::new($version.Major, $version.Minor, 0) }
+              $version
+          }
+          
+          function Test-CompatibleVersion {
+              param([version]$Found)
+          
+              if ($Runtime -eq 'WebView2') { return $Found -ge $MinimumVersion }
+              $Found -ge $MinimumVersion -and $Found.Major -eq $MinimumVersion.Major -and
+                  ($Runtime -notin @('DotNetDesktop', 'DotNet', 'Python') -or $Found.Minor -eq $MinimumVersion.Minor)
+          }
+          
+          $report = [ordered]@{
+              runtime = $Runtime
+              required = $MinimumVersion.ToString()
+              available = @()
+              selected = $null
+              status = 'missing'
+          }
+          
+          try {
+              if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+                  throw 'Expected an x64 Windows process'
+              }
+          
+              $versions = @(switch ($Runtime) {
+                  { $_ -in @('DotNetDesktop', 'DotNet') } {
+                      $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+                      $framework = if ($Runtime -eq 'DotNetDesktop') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
+                      $output = Invoke-VersionCommand $dotnet --list-runtimes
+                      $pattern = '^{0} (\d+\.\d+\.\d+) \[' -f [regex]::Escape($framework)
+                      foreach ($match in [regex]::Matches($output, $pattern, [Text.RegularExpressions.RegexOptions]::Multiline)) {
+                          [version]$match.Groups[1].Value
+                      }
+                  }
+                  'Python' { Get-ReportedVersion (Invoke-VersionCommand python.exe --version) '^Python (\d+\.\d+\.\d+)\s*$' }
+                  'Node' { Get-ReportedVersion (Invoke-VersionCommand node.exe --version) '^v(\d+\.\d+\.\d+)\s*$' }
+                  'Java' { Get-ReportedVersion (Invoke-VersionCommand java.exe -version) '^(?:openjdk|java) version "(\d+\.\d+\.\d+)(?:\+[^"]*)?"' }
+                  'FFmpeg' {
+                      $ffmpeg = Get-ReportedVersion (Invoke-VersionCommand ffmpeg.exe -version) '^ffmpeg version n?(\d+\.\d+(?:\.\d+)?)\b'
+                      $ffprobe = Get-ReportedVersion (Invoke-VersionCommand ffprobe.exe -version) '^ffprobe version n?(\d+\.\d+(?:\.\d+)?)\b'
+                      if ($ffmpeg -ne $ffprobe) { throw 'ffmpeg and ffprobe must come from the same release' }
+                      $ffmpeg
+                  }
+                  'WebView2' {
+                      $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+                      $keys = @(
+                          "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
+                          "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client"
+                      )
+                      foreach ($key in $keys) {
+                          if (!(Test-Path -LiteralPath $key)) { continue }
+                          $value = (Get-ItemProperty -LiteralPath $key).pv
+                          $found = $null
+                          if ([version]::TryParse($value, [ref]$found) -and $found -gt [version]'0.0.0.0') { $found }
+                      }
+                  }
+              })
+          
+              $report.available = @($versions | ForEach-Object { $_.ToString() })
+              $compatible = $versions | Where-Object { Test-CompatibleVersion $_ } | Sort-Object -Descending | Select-Object -First 1
+              if (!$compatible) { throw "$Runtime requires a compatible release at or above $MinimumVersion" }
+              $report.selected = $compatible.ToString()
+              $report.status = 'pass'
+          } catch {
+              $report.reason = $_.Exception.Message
+              throw
+          } finally {
+              $report | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $ReportPath -Encoding utf8
+          }
+          '@ | Set-Content preflight.ps1 -Encoding utf8
+          & ./preflight.ps1 -Runtime FFmpeg -MinimumVersion 4.0 -ReportPath (Join-Path $PWD ffmpeg-runtime.json)
+          $ErrorActionPreference='Stop'
+          $tag=$env:RELEASE_TAG
+          if($tag -cnotmatch '^v?[0-9][A-Za-z0-9._-]{0,78}$'){throw 'Unsupported tag'}
+          $upstream='bluenviron/mediamtx'
+          $headers=@{Authorization=("Bearer "+$env:PUBLIC_API_TOKEN)}
+          $release=Invoke-RestMethod "https://api.github.com/repos/$upstream/releases/tags/$tag" -Headers $headers
+          if($release.tag_name -cne $tag -or $release.draft -or $release.prerelease){throw 'Unverified release'}
+          $assetName='mediamtx_{tag}_windows_amd64.zip'.Replace('{version}',$tag.TrimStart('v')).Replace('{tag}',$tag)
+          $asset=@($release.assets|Where-Object name -CEQ $assetName)
+          if($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or $asset[0].browser_download_url -cne "https://github.com/$upstream/releases/download/$tag/$assetName"){throw 'Official archive digest missing or asset ambiguous'}
+          $null=New-Item -ItemType Directory -Path staging,delivery
+          Invoke-WebRequest $asset[0].browser_download_url -OutFile official.zip
+          $sha=(Get-FileHash official.zip).Hash.ToLowerInvariant()
+          if('sha256:'+$sha -cne $asset[0].digest){throw 'Official archive digest mismatch'}
+          Expand-Archive official.zip -DestinationPath staging
+          $program=@(Get-ChildItem staging -Recurse -File -Filter 'mediamtx.exe')
+          if($program.Count -ne 1){throw 'Official program missing or ambiguous'}
+          Invoke-WebRequest "https://raw.githubusercontent.com/$upstream/$tag/LICENSE" -OutFile staging/LICENSE-upstream.txt
+          @("软件：MediaMTX 直播流媒体服务", "上游版本：$tag", '完整解压，在 mediamtx.exe 所在目录打开终端，用同目录的 mediamtx.yml 配置监听地址后运行程序。可用自己的推流、播放客户端连接 RTSP 路径。退出按 Ctrl+C。', '本包提供服务端，实际使用的推流和播放客户端由用户选择。',
+            "官方发行页 https://github.com/$upstream/releases/tag/$tag",
+            "与本版本对应的源码 https://github.com/$upstream/tree/$tag",
+            "原包 $assetName SHA-256 $sha")|Set-Content staging/使用说明.txt -Encoding utf8
+          $package="mediamtx-$tag-windows-x64.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
+          "PACKAGE_NAME=$package" >> $env:GITHUB_ENV
+      - name: Exercise the final ZIP from a Chinese directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=$env:PACKAGE_NAME
+          Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
+          $exe=@(Get-ChildItem '中文验收目录' -Recurse -File -Filter 'mediamtx.exe')
+          if($exe.Count -ne 1){throw 'Final ZIP missing its entry point'}
+          $exe=$exe[0]
+          function Wait-LocalHttp([string]$Url,[Diagnostics.Process]$Process){
+              for($attempt=0;$attempt -lt 60;$attempt++){
+                  if($Process.HasExited){throw 'Packaged server exited at startup'}
+                  try{$r=Invoke-WebRequest $Url -TimeoutSec 2;if($r.StatusCode -eq 200){return}}catch{}
+                  Start-Sleep -Milliseconds 500
+              }
+              throw 'Packaged localhost service failed to start'
+          }
+          Push-Location '中文验收目录'
+          try {
+          $ffmpeg=(Get-Command ffmpeg.exe -ErrorAction Stop).Source
+          $env:MTX_RTSPADDRESS='127.0.0.1:8554'
+          $server = Start-Process $exe -WorkingDirectory $exe.DirectoryName -PassThru
+          try {
+              $ready=$false
+              for($i=0;$i -lt 35;$i++) {
+                  if ($server.HasExited) {throw 'MediaMTX exited before RTSP startup'}
+                  $client=[Net.Sockets.TcpClient]::new()
+                  try {$client.Connect('127.0.0.1',8554);$ready=$true;break} catch {Start-Sleep -Milliseconds 400} finally {$client.Dispose()}
+              }
+              if (!$ready) {throw 'RTSP did not start'}
+              $url='rtsp://127.0.0.1:8554/warehouse'
+              $publisher=Start-Process $ffmpeg -ArgumentList '-hide_banner','-loglevel','error','-re','-f','lavfi','-i','color=c=red:s=64x48:r=5','-t','35','-c:v','libx264','-tune','zerolatency','-f','rtsp','-rtsp_transport','tcp',$url -PassThru
+              try {
+                  for($i=0;$i -lt 12;$i++){
+                      & $ffmpeg -hide_banner -loglevel error -timeout 3000000 -rtsp_transport tcp -i $url -frames:v 1 -f rawvideo -pix_fmt rgb24 -y pixel.rgb
+                      if ($LASTEXITCODE -eq 0) {break}
+                      Start-Sleep -Milliseconds 400
+                  }
+                  if($LASTEXITCODE -ne 0){throw 'RTSP subscribe did not deliver a frame'}
+                  $bytes=[IO.File]::ReadAllBytes((Resolve-Path pixel.rgb))
+                  if ($bytes.Length -ne 9216 -or $bytes[0] -lt 220 -or $bytes[1] -gt 25 -or $bytes[2] -gt 25){throw 'Wrong decoded color or frame dimensions'}
+                  $proof='Published and subscribed over RTSP TCP; decoded the expected red 64x48 frame'
+              } finally {if (!$publisher.HasExited) {$publisher.Kill();$publisher.WaitForExit()}}
+          } finally {if (!$server.HasExited) {$server.Kill();$server.WaitForExit()}}
+          } finally {Pop-Location}
+          if(!$proof){throw 'Missing functional result'}
+          $sha=(Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          $tag=$package.Substring('mediamtx-'.Length).Replace('-windows-x64.zip','')
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final Windows program started';core="Pass: $proof";chinese='Pass: exercised extracted ZIP from Chinese directory';category='live';upstream='bluenviron/mediamtx';version=$tag} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          Add-Type -AssemblyName System.Drawing
+          $image=[Drawing.Bitmap]::new(960,540)
+          $gfx=[Drawing.Graphics]::FromImage($image)
+          $font=[Drawing.Font]::new('Segoe UI',20)
+          try{
+              $gfx.Clear([Drawing.Color]::MidnightBlue)
+              $text="mediamtx $tag`n`n$proof`n`nWindows x64 | GitHub Actions $env:GITHUB_RUN_ID"
+              $gfx.DrawString($text,$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(40,55,870,430))
+              $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally {$font.Dispose();$gfx.Dispose();$image.Dispose()}
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
