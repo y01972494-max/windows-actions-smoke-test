@@ -1,0 +1,127 @@
+name: Reproducible Windows AI test for ncnn
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Official release version selected by the collector
+        required: true
+        type: string
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    env:
+      WAREHOUSE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Verify, package and test the official Windows build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:WAREHOUSE_TAG
+          if ($tag -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') { throw 'Invalid release tag' }
+          $upstream = 'Tencent/ncnn'
+          $release = Invoke-RestMethod "https://api.github.com/repos/$upstream/releases/tags/$tag"
+          if ($release.draft -or $release.prerelease -or $release.tag_name -cne $tag) { throw 'Not this official release' }
+          $assetName = "ncnn-$tag-windows-vs2022-shared.zip"
+          $asset = @($release.assets | Where-Object name -CEQ $assetName)
+          if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[0-9a-f]{64}$' -or
+              $asset[0].browser_download_url -cne "https://github.com/$upstream/releases/download/$tag/$assetName") {
+            throw 'No uniquely pinned official Windows asset'
+          }
+          New-Item -ItemType Directory staging, delivery, vendor | Out-Null
+          Invoke-WebRequest $asset[0].browser_download_url -OutFile $assetName
+          $sha = (Get-FileHash -LiteralPath $assetName).Hash.ToLowerInvariant()
+          if ('sha256:' + $sha -cne $asset[0].digest) { throw 'Official Windows archive digest mismatch' }
+          Invoke-WebRequest "https://raw.githubusercontent.com/$upstream/$tag/LICENSE" -OutFile staging/LICENSE-upstream.txt
+          @("https://github.com/$upstream/releases/tag/$tag", "$sha  $assetName") |
+            Set-Content staging/上游来源与版本.txt -Encoding utf8
+          Expand-Archive $assetName -DestinationPath vendor
+          $configs = @(Get-ChildItem vendor -Recurse -Filter ncnnConfig.cmake |
+            Where-Object { $_.FullName -match '[\\/](x64|amd64|x86_64)[\\/]' })
+          if ($configs.Count -ne 1) { throw 'Expected a unique x64 ncnn config' }
+          $env:WAREHOUSE_SDK = $configs[0].DirectoryName.Replace('\','/')
+          @'
+          cmake_minimum_required(VERSION 3.22)
+          project(warehouse_sample LANGUAGES CXX)
+          find_package(ncnn CONFIG REQUIRED)
+          add_executable(warehouse-sample sample.cpp)
+          target_link_libraries(warehouse-sample PRIVATE ncnn)
+          '@ | Set-Content staging/CMakeLists.txt -Encoding utf8
+          @'
+          #include <net.h>
+          #include <cmath>
+          #include <iostream>
+          int main() {
+              constexpr char topology[] =
+                  "7767517\n2 2\nInput data 0 1 data 0=3\nReLU activation 1 1 data output\n";
+              ncnn::Net net;
+              net.opt.num_threads = 1;
+              if (net.load_param_mem(topology) != 0) return 1;
+              alignas(4) const unsigned char weights[] = {0,0,0,0};
+              if (net.load_model(weights) < 0) return 2;
+              ncnn::Mat values(3);
+              values[0]=-4; values[1]=0; values[2]=3;
+              auto inference = net.create_extractor();
+              ncnn::Mat output;
+              if (inference.input("data", values) != 0 || inference.extract("output", output) != 0 ||
+                  output.w != 3 || std::abs(output[0]) > 0.001f || std::abs(output[1]) > 0.001f ||
+                  std::abs(output[2]-3) > 0.001f) return 3;
+              std::cout << "ReLU expected output: 0 0 3\n";
+          }
+          '@ | Set-Content staging/sample.cpp -Encoding utf8
+          cmake -S staging -B build -G 'Visual Studio 17 2022' -A x64 "-Dncnn_DIR=$env:WAREHOUSE_SDK"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not configure the ncnn inference sample' }
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the ncnn inference sample' }
+          Copy-Item build/Release/warehouse-sample.exe staging/运行示例.exe
+          $dll = @(Get-ChildItem vendor -Recurse -File -Filter '*.dll' | Where-Object { $_.FullName -match '[\\/](x64|amd64|x86_64)[\\/]' })
+          if ($dll.Count -eq 0) { throw 'ncnn runtime DLLs missing' }
+          foreach ($name in $dll | Group-Object Name) {
+            Copy-Item -LiteralPath $name.Group[0].FullName -Destination staging
+          }
+          Get-ChildItem vendor -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE|COPYING)' } |
+            ForEach-Object -Begin { $i=0 } -Process { Copy-Item $_.FullName "staging/upstream-notice-$i-$($_.Name)"; $i++ }
+          @('ncnn CPU 神经网络推理示例', '完整解压 ZIP，在目录中运行 运行示例.exe。', '在终端运行时应输出 0 0 3。',
+            '运行库要求 Microsoft Visual C++ x64 运行库。sample.cpp 是可复查示例，修改重编需要自行安装开发工具和同版本 SDK。') |
+            Set-Content staging/使用说明.txt -Encoding utf8
+          $package = "ncnn-$tag-win-x64.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path, (Join-Path (Resolve-Path delivery).Path $package))
+          Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
+          Push-Location '中文验收目录'
+          try {
+            $result = & .\运行示例.exe
+            if ($LASTEXITCODE -ne 0 -or $result -notcontains 'ReLU expected output: 0 0 3') { throw 'Final ZIP failed the expected numeric output' }
+          } finally { Pop-Location }
+          $digest = (Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$digest  $package" | Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$digest;startup='Pass: final ZIP sample executable started';
+            core='Pass: ReLU expected output: 0 0 3';chinese='Pass: ran final ZIP from a Chinese working directory';
+            category='ai';upstream=$upstream;version=$tag;publishedAt=$release.published_at} |
+            ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          $env:WAREHOUSE_TITLE = "ncnn $tag"
+          $env:WAREHOUSE_RESULT = 'ReLU expected output: 0 0 3'
+          @'
+          Add-Type -AssemblyName System.Drawing
+          $img = [Drawing.Bitmap]::new(960,540)
+          $gfx = [Drawing.Graphics]::FromImage($img)
+          $headline = [Drawing.Font]::new('Segoe UI', 33)
+          $body = [Drawing.Font]::new('Segoe UI', 20)
+          try {
+            $gfx.Clear([Drawing.Color]::MidnightBlue)
+            $gfx.DrawString($env:WAREHOUSE_TITLE,$headline,[Drawing.Brushes]::White,60,112)
+            $gfx.DrawString('Windows x64 | Offline AI sample',$body,[Drawing.Brushes]::LightSkyBlue,62,204)
+            $gfx.DrawString($env:WAREHOUSE_RESULT,$body,[Drawing.Brushes]::White,62,264)
+            $gfx.DrawString("GitHub Actions run $env:GITHUB_RUN_ID",$body,[Drawing.Brushes]::LightGray,62,412)
+            $img.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $gfx.Dispose(); $img.Dispose(); $headline.Dispose(); $body.Dispose() }
+          '@ | Set-Content cover.ps1 -Encoding utf8
+          powershell.exe -NoProfile -File cover.ps1
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path delivery/cover.png)) { throw 'Evidence cover missing' }
+      - name: Upload tested ZIP, checksums and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
