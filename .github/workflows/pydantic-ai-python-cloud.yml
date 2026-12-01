@@ -52,17 +52,23 @@ jobs:
               "$($dep.metadata.name)==$($dep.metadata.version)  sha256:$hash  $url"
           }
           $lock|Set-Content staging/依赖清单.txt -Encoding utf8
-          $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
-          foreach($entry in $licenses){
-              if(!@(Get-ChildItem $entry.FullName -Recurse -File|Where-Object Name -match '^(licen[sc]e|copying|notice|authors)').Count){throw ("Dependency license files missing: "+$entry.Name)}
-          }
           $license=Invoke-RestMethod "https://api.github.com/repos/$upstream/license?ref=$tag" -Headers $headers
           if($license.encoding -ne 'base64' -or !$license.content){throw 'Tagged source license not found'}
-          [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'LICENSE-upstream.txt'),[Convert]::FromBase64String($license.content))
+          $licenseBytes=[Convert]::FromBase64String($license.content)
+          [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'LICENSE-upstream.txt'),$licenseBytes)
+          $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
+          foreach($entry in $licenses){
+              # This specific release omitted its Apache license from its Python wheel.
+              if($upstream -ceq 'huggingface/tokenizers' -and $tag -ceq 'v0.23.3' -and $entry.Name -ceq 'tokenizers-0.23.3.dist-info'){
+                  if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne 'C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4'){throw 'Reviewed Tokenizers license digest mismatch'}
+                  [IO.File]::WriteAllBytes((Join-Path $entry.FullName 'LICENSE-upstream.txt'),$licenseBytes)
+              }
+              if(!@(Get-ChildItem $entry.FullName -Recurse -File|Where-Object Name -match '^(licen[sc]e|copying|notice|authors)').Count){throw ("Dependency license files missing: "+$entry.Name)}
+          }
           @('完整解压 ZIP，双击 运行示例.cmd。命令窗口会显示验证结果。', 'Pydantic AI 离线智能体开发示例', '在离线测试模型上执行工具调用，验证智能体返回的数据。',
             '随附 CPython 3.12 x64、精确版本依赖及每个包的许可文件，无需联网安装。sample.py 可在文本编辑器中查看或修改。',
             "上游 https://github.com/$upstream/releases/tag/$tag", "Python 运行时 $embed")|Set-Content staging/使用说明.txt -Encoding utf8
-          @('@echo off','cd /d "%~dp0"','runtime\python.exe sample.py','if errorlevel 1 echo Sample failed','pause')|Set-Content staging/运行示例.cmd -Encoding ascii
+          @('@echo off','title pydantic-ai-slim','cd /d "%~dp0"','runtime\python.exe sample.py','if errorlevel 1 exit /b 1','if defined WAREHOUSE_SAMPLE_READY echo ready>"%WAREHOUSE_SAMPLE_READY%"','pause')|Set-Content staging/运行示例.cmd -Encoding ascii
           @'
           from pydantic_ai import Agent
           from pydantic_ai.models.test import TestModel
@@ -82,10 +88,73 @@ jobs:
       - name: Exercise the final ZIP from a Chinese directory
         shell: pwsh
         run: |
+          function Save-PackageWindow {
+          param(
+              [Parameter(Mandatory)][Diagnostics.Process]$Process,
+              [Parameter(Mandatory)][string]$Destination
+          )
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          if (-not ('PackageCapture.Native' -as [type])) {
+              Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          namespace PackageCapture {
+              public static class Native {
+                  [StructLayout(LayoutKind.Sequential)]
+                  public struct Rect { public int Left, Top, Right, Bottom; }
+                  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+                  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+                  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+                  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+              }
+          }
+          '@
+          }
+          $deadline = [datetime]::UtcNow.AddSeconds(25)
+          do {
+              $Process.Refresh()
+              if ($Process.HasExited) { throw 'The package window closed before capture' }
+              $hwnd = $Process.MainWindowHandle
+              if ($hwnd -ne [IntPtr]::Zero -and [PackageCapture.Native]::IsWindowVisible($hwnd)) { break }
+              Start-Sleep -Milliseconds 300
+          } while ([datetime]::UtcNow -lt $deadline)
+          [uint32]$windowOwner = 0
+          $null = [PackageCapture.Native]::GetWindowThreadProcessId($hwnd, [ref]$windowOwner)
+          if ($windowOwner -ne $Process.Id) { throw 'No visible window owned by the package process' }
+          $rect = [PackageCapture.Native+Rect]::new()
+          if (-not [PackageCapture.Native]::GetWindowRect($hwnd, [ref]$rect)) { throw 'Window bounds unavailable' }
+          $width = $rect.Right - $rect.Left
+          $height = $rect.Bottom - $rect.Top
+          if ($width -lt 320 -or $height -lt 160 -or $width -gt 8192 -or $height -gt 8192) { throw 'Unusable window bounds' }
+          $image = [Drawing.Bitmap]::new($width,$height)
+          try {
+              $graphics = [Drawing.Graphics]::FromImage($image)
+              try {
+                  $dc = $graphics.GetHdc()
+                  try {
+                      if (-not [PackageCapture.Native]::PrintWindow($hwnd,$dc,2)) { throw 'Windows could not capture the package window' }
+                  } finally { $graphics.ReleaseHdc($dc) }
+              } finally { $graphics.Dispose() }
+              # Ignore borders and the title bar when checking for blank capture failures.
+              $colors = [Collections.Generic.HashSet[int]]::new()
+              for ($y=40; $y -lt $height-12; $y+=2) {
+                  for ($x=12; $x -lt $width-12; $x+=3) {
+                      [void]$colors.Add($image.GetPixel($x,$y).ToArgb())
+                  }
+              }
+              if ($colors.Count -lt 4) { throw 'The package window captured as a blank image' }
+              $image.Save($Destination,[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $image.Dispose() }
+          
+          }
           $ErrorActionPreference='Stop'
           $package=$env:PACKAGE_NAME
-          Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
-          Push-Location '中文验收目录'
+          $extracted='中文 验收目录'
+          Expand-Archive "delivery/$package" -DestinationPath $extracted
+          $coverPath=Join-Path (Resolve-Path delivery) 'cover.png'
+          $ready=Join-Path $env:RUNNER_TEMP ('package-window-'+[guid]::NewGuid()+'.txt')
+          Push-Location $extracted
           try {
               $env:HF_HUB_OFFLINE='1'
               $env:PYTHONUTF8='1'
@@ -93,6 +162,18 @@ jobs:
               $env:PATH="$env:SystemRoot\System32"
               $result=@(& ./runtime/python.exe sample.py)
               if($LASTEXITCODE -ne 0 -or $result -cnotcontains 'Pydantic AI: offline agent invoked the inventory tool and returned its value'){throw ("Packaged sample result mismatch: "+($result -join ' '))}
+              $env:WAREHOUSE_SAMPLE_READY=$ready
+              $window=Start-Process "$env:SystemRoot\System32\conhost.exe" -ArgumentList 'cmd.exe /d /c 运行示例.cmd' -WorkingDirectory $PWD.Path -PassThru
+              try{
+                  $until=[datetime]::UtcNow.AddSeconds(60)
+                  while(!(Test-Path -LiteralPath $ready) -and !$window.HasExited -and [datetime]::UtcNow -lt $until){Start-Sleep -Milliseconds 300}
+                  if(!(Test-Path -LiteralPath $ready)){throw 'Final ZIP launcher did not complete its functional sample'}
+                  Save-PackageWindow -Process $window -Destination $coverPath
+              } finally {
+                  if(!$window.HasExited){$window.Kill($true);$window.WaitForExit()}
+                  Remove-Item Env:WAREHOUSE_SAMPLE_READY -ErrorAction SilentlyContinue
+                  if(Test-Path -LiteralPath $ready){Remove-Item -LiteralPath $ready}
+              }
               $proof='Pydantic AI: offline agent invoked the inventory tool and returned its value'
           } finally {$env:PATH=$oldPath;Pop-Location}
           if(!$proof){throw 'Missing functional result'}
@@ -100,16 +181,7 @@ jobs:
           "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
           $tag=$package.Substring('pydantic-ai-'.Length).Replace('-windows-x64.zip','')
           @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final Windows program started';core="Pass: $proof";chinese='Pass: exercised extracted ZIP from Chinese directory';category='ai';upstream='pydantic/pydantic-ai';version=$tag} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
-          Add-Type -AssemblyName System.Drawing
-          $image=[Drawing.Bitmap]::new(960,540)
-          $gfx=[Drawing.Graphics]::FromImage($image)
-          $font=[Drawing.Font]::new('Segoe UI',20)
-          try{
-              $gfx.Clear([Drawing.Color]::MidnightBlue)
-              $text="pydantic-ai $tag`n`n$proof`n`nWindows x64 | GitHub Actions $env:GITHUB_RUN_ID"
-              $gfx.DrawString($text,$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(40,55,870,430))
-              $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
-          } finally {$font.Dispose();$gfx.Dispose();$image.Dispose()}
+          if (!(Test-Path -LiteralPath delivery/cover.png -PathType Leaf)) {throw 'Missing actual package window capture'}
       - name: Upload verified ZIP and test evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

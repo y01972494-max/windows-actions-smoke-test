@@ -154,6 +154,66 @@ jobs:
       - name: Exercise the final ZIP from a Chinese directory
         shell: pwsh
         run: |
+          function Save-PackageWindow {
+          param(
+              [Parameter(Mandatory)][Diagnostics.Process]$Process,
+              [Parameter(Mandatory)][string]$Destination
+          )
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          if (-not ('PackageCapture.Native' -as [type])) {
+              Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          namespace PackageCapture {
+              public static class Native {
+                  [StructLayout(LayoutKind.Sequential)]
+                  public struct Rect { public int Left, Top, Right, Bottom; }
+                  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+                  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+                  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+                  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+              }
+          }
+          '@
+          }
+          $deadline = [datetime]::UtcNow.AddSeconds(25)
+          do {
+              $Process.Refresh()
+              if ($Process.HasExited) { throw 'The package window closed before capture' }
+              $hwnd = $Process.MainWindowHandle
+              if ($hwnd -ne [IntPtr]::Zero -and [PackageCapture.Native]::IsWindowVisible($hwnd)) { break }
+              Start-Sleep -Milliseconds 300
+          } while ([datetime]::UtcNow -lt $deadline)
+          [uint32]$windowOwner = 0
+          $null = [PackageCapture.Native]::GetWindowThreadProcessId($hwnd, [ref]$windowOwner)
+          if ($windowOwner -ne $Process.Id) { throw 'No visible window owned by the package process' }
+          $rect = [PackageCapture.Native+Rect]::new()
+          if (-not [PackageCapture.Native]::GetWindowRect($hwnd, [ref]$rect)) { throw 'Window bounds unavailable' }
+          $width = $rect.Right - $rect.Left
+          $height = $rect.Bottom - $rect.Top
+          if ($width -lt 320 -or $height -lt 160 -or $width -gt 8192 -or $height -gt 8192) { throw 'Unusable window bounds' }
+          $image = [Drawing.Bitmap]::new($width,$height)
+          try {
+              $graphics = [Drawing.Graphics]::FromImage($image)
+              try {
+                  $dc = $graphics.GetHdc()
+                  try {
+                      if (-not [PackageCapture.Native]::PrintWindow($hwnd,$dc,2)) { throw 'Windows could not capture the package window' }
+                  } finally { $graphics.ReleaseHdc($dc) }
+              } finally { $graphics.Dispose() }
+              # Ignore borders and the title bar when checking for blank capture failures.
+              $colors = [Collections.Generic.HashSet[int]]::new()
+              for ($y=40; $y -lt $height-12; $y+=2) {
+                  for ($x=12; $x -lt $width-12; $x+=3) {
+                      [void]$colors.Add($image.GetPixel($x,$y).ToArgb())
+                  }
+              }
+              if ($colors.Count -lt 4) { throw 'The package window captured as a blank image' }
+              $image.Save($Destination,[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $image.Dispose() }
+          
+          }
           $ErrorActionPreference='Stop'
           $package=$env:PACKAGE_NAME
           Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
@@ -172,7 +232,7 @@ jobs:
           try {
           $ffmpeg=(Get-Command ffmpeg.exe -ErrorAction Stop).Source
           $env:MTX_RTSPADDRESS='127.0.0.1:8554'
-          $server = Start-Process $exe -WorkingDirectory $exe.DirectoryName -PassThru
+          $server = Start-Process conhost.exe -ArgumentList ('"'+$exe.FullName+'"') -WorkingDirectory $exe.DirectoryName -PassThru
           try {
               $ready=$false
               for($i=0;$i -lt 35;$i++) {
@@ -192,25 +252,17 @@ jobs:
                   if($LASTEXITCODE -ne 0){throw 'RTSP subscribe did not deliver a frame'}
                   $bytes=[IO.File]::ReadAllBytes((Resolve-Path pixel.rgb))
                   if ($bytes.Length -ne 9216 -or $bytes[0] -lt 220 -or $bytes[1] -gt 25 -or $bytes[2] -gt 25){throw 'Wrong decoded color or frame dimensions'}
+                  Save-PackageWindow -Process $server -Destination (Join-Path (Resolve-Path ../delivery) 'cover.png')
                   $proof='Published and subscribed over RTSP TCP; decoded the expected red 64x48 frame'
               } finally {if (!$publisher.HasExited) {$publisher.Kill();$publisher.WaitForExit()}}
-          } finally {if (!$server.HasExited) {$server.Kill();$server.WaitForExit()}}
+          } finally {if (!$server.HasExited) {$server.Kill($true);$server.WaitForExit()}}
           } finally {Pop-Location}
           if(!$proof){throw 'Missing functional result'}
           $sha=(Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
           "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
           $tag=$package.Substring('mediamtx-'.Length).Replace('-windows-x64.zip','')
           @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final Windows program started';core="Pass: $proof";chinese='Pass: exercised extracted ZIP from Chinese directory';category='live';upstream='bluenviron/mediamtx';version=$tag} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
-          Add-Type -AssemblyName System.Drawing
-          $image=[Drawing.Bitmap]::new(960,540)
-          $gfx=[Drawing.Graphics]::FromImage($image)
-          $font=[Drawing.Font]::new('Segoe UI',20)
-          try{
-              $gfx.Clear([Drawing.Color]::MidnightBlue)
-              $text="mediamtx $tag`n`n$proof`n`nWindows x64 | GitHub Actions $env:GITHUB_RUN_ID"
-              $gfx.DrawString($text,$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(40,55,870,430))
-              $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
-          } finally {$font.Dispose();$gfx.Dispose();$image.Dispose()}
+          if (!(Test-Path -LiteralPath delivery/cover.png -PathType Leaf)) {throw 'Missing actual package window capture'}
       - name: Upload verified ZIP and test evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
