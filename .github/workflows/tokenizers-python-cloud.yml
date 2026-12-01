@@ -65,10 +65,12 @@ jobs:
               }
               if(!@(Get-ChildItem $entry.FullName -Recurse -File|Where-Object Name -match '^(licen[sc]e|copying|notice|authors)').Count){throw ("Dependency license files missing: "+$entry.Name)}
           }
-          @('完整解压 ZIP，双击 运行示例.cmd。命令窗口会显示验证结果。', 'Hugging Face 分词工具', '从本地词表建立分词器并验证中文文本编码和存储。',
+          @('完整解压 ZIP，双击 运行示例.cmd。浏览器中显示实际输出和当前样例，点击按钮可重新运行。关闭命令窗口退出。', 'Hugging Face 分词工具', '从本地词表建立分词器并验证中文文本编码和存储。',
             '随附 CPython 3.12 x64、精确版本依赖及每个包的许可文件，无需联网安装。sample.py 可在文本编辑器中查看或修改。',
             "上游 https://github.com/$upstream/releases/tag/$tag", "Python 运行时 $embed")|Set-Content staging/使用说明.txt -Encoding utf8
-          @('@echo off','title tokenizers','cd /d "%~dp0"','runtime\python.exe sample.py','if errorlevel 1 exit /b 1','if defined WAREHOUSE_SAMPLE_READY echo ready>"%WAREHOUSE_SAMPLE_READY%"','pause')|Set-Content staging/运行示例.cmd -Encoding ascii
+          ('tokenizers')|Set-Content staging/软件名称.txt -Encoding utf8
+          [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'sample-window.py'),[Convert]::FromBase64String('IiIiU2hvdyB0aGUgYnVuZGxlZCBwcm9ncmFtJ3MgYWN0dWFsIG91dHB1dCBhbmQgZWRpdGFibGUgZXhhbXBsZSBpbiB0aGUgdXNlcidzIGJyb3dzZXIuIiIiCmltcG9ydCBodG1sCmltcG9ydCBvcwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHN1YnByb2Nlc3MKaW1wb3J0IHN5cwpmcm9tIGh0dHAuc2VydmVyIGltcG9ydCBCYXNlSFRUUFJlcXVlc3RIYW5kbGVyLCBIVFRQU2VydmVyCmltcG9ydCB3ZWJicm93c2VyCgpST09UID0gUGF0aChfX2ZpbGVfXykucmVzb2x2ZSgpLnBhcmVudAoKCmNsYXNzIFNhbXBsZVdpbmRvdyhCYXNlSFRUUFJlcXVlc3RIYW5kbGVyKToKICAgIGRlZiBkb19HRVQoc2VsZik6CiAgICAgICAgaWYgc2VsZi5wYXRoICE9ICIvIiBvciBzZWxmLmhlYWRlcnMuZ2V0KCJIb3N0IikgIT0gZiIxMjcuMC4wLjE6e3NlbGYuc2VydmVyLnNlcnZlcl9wb3J0fSI6CiAgICAgICAgICAgIHNlbGYuc2VuZF9lcnJvcig0MDQpCiAgICAgICAgICAgIHJldHVybgogICAgICAgIHRyeToKICAgICAgICAgICAgcmVzdWx0ID0gc3VicHJvY2Vzcy5ydW4oCiAgICAgICAgICAgICAgICBbc3lzLmV4ZWN1dGFibGUsIHN0cihST09UIC8gInNhbXBsZS5weSIpXSwgY3dkPVJPT1QsIHRpbWVvdXQ9OTAsCiAgICAgICAgICAgICAgICBjYXB0dXJlX291dHB1dD1UcnVlLCBlbmNvZGluZz0idXRmLTgiLCBlcnJvcnM9InJlcGxhY2UiLAogICAgICAgICAgICAgICAgZW52PXsqKm9zLmVudmlyb24sICJQWVRIT05JT0VOQ09ESU5HIjogInV0Zi04In0sCiAgICAgICAgICAgICkKICAgICAgICAgICAgb3V0cHV0ID0gcmVzdWx0LnN0ZG91dCArIHJlc3VsdC5zdGRlcnIKICAgICAgICAgICAgc3VjY2VzcyA9IHJlc3VsdC5yZXR1cm5jb2RlID09IDAKICAgICAgICBleGNlcHQgc3VicHJvY2Vzcy5UaW1lb3V0RXhwaXJlZDoKICAgICAgICAgICAgb3V0cHV0LCBzdWNjZXNzID0gIui/kOihjOi2hei/hyA5MCDnp5LvvIzor7fmo4Dmn6XmoLfkvovlkozkvp3otZbjgIIiLCBGYWxzZQogICAgICAgIG5hbWUgPSBodG1sLmVzY2FwZSgoUk9PVCAvICLova/ku7blkI3np7AudHh0IikucmVhZF90ZXh0KGVuY29kaW5nPSJ1dGYtOC1zaWciKS5zdHJpcCgpKQogICAgICAgIHNhbXBsZSA9IGh0bWwuZXNjYXBlKChST09UIC8gInNhbXBsZS5weSIpLnJlYWRfdGV4dChlbmNvZGluZz0idXRmLTgtc2lnIikpCiAgICAgICAgcGFnZSA9IGYiIiI8IWRvY3R5cGUgaHRtbD48aHRtbCBsYW5nPSJ6aC1DTiI+PG1ldGEgY2hhcnNldD0idXRmLTgiPjx0aXRsZT57bmFtZX08L3RpdGxlPgo8c3R5bGU+Ym9keXt7Zm9udDoxN3B4IHN5c3RlbS11aSxzYW5zLXNlcmlmO21hcmdpbjozNnB4O21heC13aWR0aDoxMTAwcHh9fXByZXt7d2hpdGUtc3BhY2U6cHJlLXdyYXA7b3ZlcmZsb3ctd3JhcDphbnl3aGVyZTtwYWRkaW5nOjE2cHg7YmFja2dyb3VuZDojZjNmNWY3fX1idXR0b257e3BhZGRpbmc6OHB4IDE2cHh9fTwvc3R5bGU+CjxoMT57bmFtZX08L2gxPjxmb3JtIGFjdGlvbj0iLyI+PGJ1dHRvbj7ph43mlrDov5DooYzmoLfkvos8L2J1dHRvbj48L2Zvcm0+CjxoMj7ov5DooYzovpPlh7o8L2gyPjxwcmUgaWQ9Im91dHB1dCI+e2h0bWwuZXNjYXBlKG91dHB1dCl9PC9wcmU+CjxoMj7lvZPliY3moLfkvos8L2gyPjxwPuWPr+S7peWcqOino+WOi+ebruW9lee8lui+kSBzYW1wbGUucHnvvIzlho3ngrnlh7vph43mlrDov5DooYzjgII8L3A+PHByZT57c2FtcGxlfTwvcHJlPjwvaHRtbD4iIiIKICAgICAgICBib2R5ID0gcGFnZS5lbmNvZGUoInV0Zi04IikKICAgICAgICBzZWxmLnNlbmRfcmVzcG9uc2UoMjAwIGlmIHN1Y2Nlc3MgZWxzZSA0MjIpCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ29udGVudC1UeXBlIiwgInRleHQvaHRtbDsgY2hhcnNldD11dGYtOCIpCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ29udGVudC1MZW5ndGgiLCBzdHIobGVuKGJvZHkpKSkKICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJDYWNoZS1Db250cm9sIiwgIm5vLXN0b3JlIikKICAgICAgICBzZWxmLmVuZF9oZWFkZXJzKCkKICAgICAgICBzZWxmLndmaWxlLndyaXRlKGJvZHkpCgoKaWYgX19uYW1lX18gPT0gIl9fbWFpbl9fIjoKICAgIG9zLmVudmlyb25bIkhGX0hVQl9PRkZMSU5FIl0gPSAiMSIKICAgIHdpdGggSFRUUFNlcnZlcigoIjEyNy4wLjAuMSIsIDApLCBTYW1wbGVXaW5kb3cpIGFzIHNlcnZlcjoKICAgICAgICB1cmwgPSBmImh0dHA6Ly8xMjcuMC4wLjE6e3NlcnZlci5zZXJ2ZXJfcG9ydH0vIgogICAgICAgIGlmIGxlbihzeXMuYXJndikgPT0gMyBhbmQgc3lzLmFyZ3ZbMV0gPT0gIi0tcmVhZHktZmlsZSI6CiAgICAgICAgICAgIFBhdGgoc3lzLmFyZ3ZbMl0pLndyaXRlX3RleHQodXJsLCBlbmNvZGluZz0iYXNjaWkiKQogICAgICAgIGVsc2U6CiAgICAgICAgICAgIHByaW50KHVybCwgZmx1c2g9VHJ1ZSkKICAgICAgICAgICAgd2ViYnJvd3Nlci5vcGVuKHVybCkKICAgICAgICBzZXJ2ZXIuc2VydmVfZm9yZXZlcigpCg=='))
+          @('@echo off','cd /d "%~dp0"','runtime\python.exe sample-window.py %*')|Set-Content staging/运行示例.cmd -Encoding ascii
           @'
           from tokenizers import Tokenizer, models, pre_tokenizers
           from pathlib import Path
@@ -162,16 +164,23 @@ jobs:
               $env:PATH="$env:SystemRoot\System32"
               $result=@(& ./runtime/python.exe sample.py)
               if($LASTEXITCODE -ne 0 -or $result -cnotcontains 'Tokenizer: reloaded vocabulary and encoded two expected IDs [1, 2]'){throw ("Packaged sample result mismatch: "+($result -join ' '))}
-              $env:WAREHOUSE_SAMPLE_READY=$ready
-              $window=Start-Process "$env:SystemRoot\System32\conhost.exe" -ArgumentList 'cmd.exe /d /c 运行示例.cmd' -WorkingDirectory $PWD.Path -PassThru
+              $window=Start-Process $env:ComSpec -ArgumentList ('/d /c 运行示例.cmd --ready-file "'+$ready+'"') -WorkingDirectory $PWD.Path -PassThru
               try{
                   $until=[datetime]::UtcNow.AddSeconds(60)
                   while(!(Test-Path -LiteralPath $ready) -and !$window.HasExited -and [datetime]::UtcNow -lt $until){Start-Sleep -Milliseconds 300}
                   if(!(Test-Path -LiteralPath $ready)){throw 'Final ZIP launcher did not complete its functional sample'}
-                  Save-PackageWindow -Process $window -Destination $coverPath
+                  $page=(Get-Content -Raw -LiteralPath $ready).Trim()
+                  if($page -cnotmatch '^http://127\.0\.0\.1:[0-9]+/$'){throw 'Unexpected sample window address'}
+                  $html=(Invoke-WebRequest $page -TimeoutSec 100).Content
+                  if(!$result.Count -or !$html.Contains([Net.WebUtility]::HtmlEncode([string]$result[-1]))){throw 'Package user interface did not show the verified output'}
+                  $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+                  if(!(Test-Path $edge)){throw 'Cloud browser unavailable'}
+                  $profile=Join-Path $env:RUNNER_TEMP ('sample-edge-'+[guid]::NewGuid())
+                  $browser=Start-Process $edge -ArgumentList ('--headless --disable-gpu --no-first-run --window-size=1200,840 --user-data-dir="'+$profile+'" --screenshot="'+$coverPath+'" '+$page) -PassThru
+                  if(!$browser.WaitForExit(110000)){$browser.Kill($true);throw 'Package window screenshot timed out'}
+                  if($browser.ExitCode -ne 0 -or !(Test-Path $coverPath) -or (Get-Item $coverPath).Length -lt 8000){throw 'Package window screenshot missing or blank'}
               } finally {
                   if(!$window.HasExited){$window.Kill($true);$window.WaitForExit()}
-                  Remove-Item Env:WAREHOUSE_SAMPLE_READY -ErrorAction SilentlyContinue
                   if(Test-Path -LiteralPath $ready){Remove-Item -LiteralPath $ready}
               }
               $proof='Tokenizer: reloaded vocabulary and encoded two expected IDs [1, 2]'
