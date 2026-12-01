@@ -1,0 +1,119 @@
+name: Offline Windows package for tokenizers
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Official stable release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - name: Provision the Python 3.12 Windows build environment
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify official release and build delivery ZIP
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLIC_API_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $tag=$env:RELEASE_TAG
+          if($tag -cnotmatch '^v?[0-9][A-Za-z0-9._-]{0,78}$'){throw 'Unsupported tag'}
+          $upstream='huggingface/tokenizers'
+          $headers=@{Authorization=("Bearer "+$env:PUBLIC_API_TOKEN)}
+          $release=Invoke-RestMethod "https://api.github.com/repos/$upstream/releases/tags/$tag" -Headers $headers
+          if($release.tag_name -cne $tag -or $release.draft -or $release.prerelease){throw 'Unverified release'}
+          $version=$tag.TrimStart('v')
+          if($version -notmatch '^\d+(\.\d+){1,3}$'){throw 'Official stable version required'}
+          $root=Invoke-RestMethod "https://pypi.org/pypi/tokenizers/$version/json"
+          if($root.info.version -ne $version -or !@($root.info.project_urls.PSObject.Properties.Value|Where-Object {$_.TrimEnd('/') -ieq "https://github.com/$upstream" -or $_.StartsWith("https://github.com/$upstream/",[StringComparison]::OrdinalIgnoreCase)}).Count){throw 'Wheel publisher repository and GitHub tag do not match'}
+          $null=New-Item -ItemType Directory -Path staging,delivery
+          $embed='https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
+          Invoke-WebRequest $embed -OutFile runtime.zip
+          if((Get-FileHash runtime.zip).Hash -ne '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'){throw 'Official CPython runtime digest mismatch'}
+          Expand-Archive runtime.zip -DestinationPath staging/runtime
+          if(!(Test-Path staging/runtime/LICENSE.txt)){throw 'CPython license missing'}
+          Add-Content staging/runtime/python312._pth 'libs' -Encoding ascii
+          & python -m pip --isolated install --only-binary=:all: --no-compile --disable-pip-version-check --index-url https://pypi.org/simple --target staging/runtime/libs --report resolved.json "tokenizers==$version"
+          if($LASTEXITCODE -ne 0){throw 'Failed to assemble binary-only dependency set'}
+          $lock=foreach($dep in ((Get-Content -Raw resolved.json|ConvertFrom-Json).install)){
+              $url=[uri]$dep.download_info.url
+              $hash=$dep.download_info.archive_info.hashes.sha256
+              if($url.Scheme -ne 'https' -or $url.Host -ne 'files.pythonhosted.org' -or $url.AbsolutePath -notlike '*.whl' -or $hash -notmatch '^[a-f0-9]{64}$'){throw 'Unverified dependency wheel'}
+              $meta=Invoke-RestMethod ("https://pypi.org/pypi/"+$dep.metadata.name+"/"+$dep.metadata.version+"/json")
+              if(@($meta.urls|Where-Object {$_.url -ceq $url.AbsoluteUri -and $_.digests.sha256 -ceq $hash -and !$_.yanked}).Count -ne 1){throw 'Published wheel hash mismatch or withdrawn wheel'}
+              "$($dep.metadata.name)==$($dep.metadata.version)  sha256:$hash  $url"
+          }
+          $lock|Set-Content staging/依赖清单.txt -Encoding utf8
+          $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
+          foreach($entry in $licenses){
+              if(!@(Get-ChildItem $entry.FullName -Recurse -File|Where-Object Name -match '^(licen[sc]e|copying|notice|authors)').Count){throw ("Dependency license files missing: "+$entry.Name)}
+          }
+          $license=Invoke-RestMethod "https://api.github.com/repos/$upstream/license?ref=$tag" -Headers $headers
+          if($license.encoding -ne 'base64' -or !$license.content){throw 'Tagged source license not found'}
+          [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'LICENSE-upstream.txt'),[Convert]::FromBase64String($license.content))
+          @('完整解压 ZIP，双击 运行示例.cmd。命令窗口会显示验证结果。', 'Hugging Face 分词工具', '从本地词表建立分词器并验证中文文本编码和存储。',
+            '随附 CPython 3.12 x64、精确版本依赖及每个包的许可文件，无需联网安装。sample.py 可在文本编辑器中查看或修改。',
+            "上游 https://github.com/$upstream/releases/tag/$tag", "Python 运行时 $embed")|Set-Content staging/使用说明.txt -Encoding utf8
+          @('@echo off','cd /d "%~dp0"','runtime\python.exe sample.py','if errorlevel 1 echo Sample failed','pause')|Set-Content staging/运行示例.cmd -Encoding ascii
+          @'
+          from tokenizers import Tokenizer, models, pre_tokenizers
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          tok = Tokenizer(models.WordLevel({"[UNK]":0, "直播":1, "字幕":2}, unk_token="[UNK]"))
+          tok.pre_tokenizer = pre_tokenizers.Whitespace()
+          with TemporaryDirectory() as tmp:
+              path = str(Path(tmp) / "中文分词器.json")
+              tok.save(path)
+              output = Tokenizer.from_file(path).encode("直播 字幕")
+              assert output.ids == [1,2] and output.tokens == ["直播","字幕"]
+          print("Tokenizer: reloaded vocabulary and encoded two expected IDs [1, 2]")
+          '@ | Set-Content staging/sample.py -Encoding utf8
+          $package="tokenizers-$tag-windows-x64.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
+          "PACKAGE_NAME=$package" >> $env:GITHUB_ENV
+      - name: Exercise the final ZIP from a Chinese directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=$env:PACKAGE_NAME
+          Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
+          Push-Location '中文验收目录'
+          try {
+              $env:HF_HUB_OFFLINE='1'
+              $env:PYTHONUTF8='1'
+              $oldPath=$env:PATH
+              $env:PATH="$env:SystemRoot\System32"
+              $result=@(& ./runtime/python.exe sample.py)
+              if($LASTEXITCODE -ne 0 -or $result -cnotcontains 'Tokenizer: reloaded vocabulary and encoded two expected IDs [1, 2]'){throw ("Packaged sample result mismatch: "+($result -join ' '))}
+              $proof='Tokenizer: reloaded vocabulary and encoded two expected IDs [1, 2]'
+          } finally {$env:PATH=$oldPath;Pop-Location}
+          if(!$proof){throw 'Missing functional result'}
+          $sha=(Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          $tag=$package.Substring('tokenizers-'.Length).Replace('-windows-x64.zip','')
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final Windows program started';core="Pass: $proof";chinese='Pass: exercised extracted ZIP from Chinese directory';category='ai';upstream='huggingface/tokenizers';version=$tag} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          Add-Type -AssemblyName System.Drawing
+          $image=[Drawing.Bitmap]::new(960,540)
+          $gfx=[Drawing.Graphics]::FromImage($image)
+          $font=[Drawing.Font]::new('Segoe UI',20)
+          try{
+              $gfx.Clear([Drawing.Color]::MidnightBlue)
+              $text="tokenizers $tag`n`n$proof`n`nWindows x64 | GitHub Actions $env:GITHUB_RUN_ID"
+              $gfx.DrawString($text,$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(40,55,870,430))
+              $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally {$font.Dispose();$gfx.Dispose();$image.Dispose()}
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
