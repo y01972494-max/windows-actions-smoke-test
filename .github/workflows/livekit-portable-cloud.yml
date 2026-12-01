@@ -1,0 +1,103 @@
+name: Portable Windows delivery for livekit
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Official stable release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - name: Verify official release and build delivery ZIP
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLIC_API_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $tag=$env:RELEASE_TAG
+          if($tag -cnotmatch '^v?[0-9][A-Za-z0-9._-]{0,78}$'){throw 'Unsupported tag'}
+          $upstream='livekit/livekit'
+          $headers=@{Authorization=("Bearer "+$env:PUBLIC_API_TOKEN)}
+          $release=Invoke-RestMethod "https://api.github.com/repos/$upstream/releases/tags/$tag" -Headers $headers
+          if($release.tag_name -cne $tag -or $release.draft -or $release.prerelease){throw 'Unverified release'}
+          $assetName='livekit_{version}_windows_amd64.zip'.Replace('{version}',$tag.TrimStart('v')).Replace('{tag}',$tag)
+          $asset=@($release.assets|Where-Object name -CEQ $assetName)
+          if($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or $asset[0].browser_download_url -cne "https://github.com/$upstream/releases/download/$tag/$assetName"){throw 'Official archive digest missing or asset ambiguous'}
+          $null=New-Item -ItemType Directory -Path staging,delivery
+          Invoke-WebRequest $asset[0].browser_download_url -OutFile official.zip
+          $sha=(Get-FileHash official.zip).Hash.ToLowerInvariant()
+          if('sha256:'+$sha -cne $asset[0].digest){throw 'Official archive digest mismatch'}
+          Expand-Archive official.zip -DestinationPath staging
+          $program=@(Get-ChildItem staging -Recurse -File -Filter 'livekit-server.exe')
+          if($program.Count -ne 1){throw 'Official program missing or ambiguous'}
+          Invoke-WebRequest "https://raw.githubusercontent.com/$upstream/$tag/LICENSE" -OutFile staging/LICENSE-upstream.txt
+          @("软件：LiveKit 直播房间服务", "上游版本：$tag", '在解压目录的 PowerShell 中运行 .\livekit-server.exe --dev --bind 127.0.0.1，在本机 7880 端口使用开发模式，通过 LiveKit 客户端或 SDK 连接房间。退出按 Ctrl+C。', '开发模式只供本机使用，公网部署需要自行配置密钥、证书和网络。',
+            "官方发行页 https://github.com/$upstream/releases/tag/$tag",
+            "与本版本对应的源码 https://github.com/$upstream/tree/$tag",
+            "原包 $assetName SHA-256 $sha")|Set-Content staging/使用说明.txt -Encoding utf8
+          $package="livekit-$tag-windows-x64.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
+          "PACKAGE_NAME=$package" >> $env:GITHUB_ENV
+      - name: Exercise the final ZIP from a Chinese directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=$env:PACKAGE_NAME
+          Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
+          $exe=@(Get-ChildItem '中文验收目录' -Recurse -File -Filter 'livekit-server.exe')
+          if($exe.Count -ne 1){throw 'Final ZIP missing its entry point'}
+          $exe=$exe[0]
+          function Wait-LocalHttp([string]$Url,[Diagnostics.Process]$Process){
+              for($attempt=0;$attempt -lt 60;$attempt++){
+                  if($Process.HasExited){throw 'Packaged server exited at startup'}
+                  try{$r=Invoke-WebRequest $Url -TimeoutSec 2;if($r.StatusCode -eq 200){return}}catch{}
+                  Start-Sleep -Milliseconds 500
+              }
+              throw 'Packaged localhost service failed to start'
+          }
+          Push-Location '中文验收目录'
+          try {
+          $p = Start-Process $exe -ArgumentList '--dev','--bind','127.0.0.1' -WorkingDirectory $exe.DirectoryName -PassThru
+          try {
+              Wait-LocalHttp 'http://127.0.0.1:7880/' $p
+              function B64Url([byte[]]$value) { [Convert]::ToBase64String($value).TrimEnd('=').Replace('+','-').Replace('/','_') }
+              $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+              $claims = @{iss='devkey';sub='cloud-fixture';nbf=$now-10;exp=$now+120;video=@{roomCreate=$true;roomList=$true}} | ConvertTo-Json -Compress
+              $data = (B64Url ([Text.Encoding]::UTF8.GetBytes('{"alg":"HS256","typ":"JWT"}'))) + '.' + (B64Url ([Text.Encoding]::UTF8.GetBytes($claims)))
+              $mac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes('secret'))
+              try {$token = $data+'.'+(B64Url ($mac.ComputeHash([Text.Encoding]::ASCII.GetBytes($data))))} finally {$mac.Dispose()}
+              $api = 'http://127.0.0.1:7880/twirp/livekit.RoomService'
+              $parameters = @{Method='Post';Headers=@{Authorization="Bearer $token"};ContentType='application/json'}
+              $room = Invoke-RestMethod "$api/CreateRoom" @parameters -Body '{"name":"warehouse-live-test"}'
+              $listed = Invoke-RestMethod "$api/ListRooms" @parameters -Body '{}'
+              if ($room.name -cne 'warehouse-live-test' -or !$room.sid -or @($listed.rooms|Where-Object sid -eq $room.sid).Count -ne 1) {throw 'Room creation/listing mismatch'}
+              $proof = 'Created named live room and matched its server-generated SID in room listing'
+          } finally {if (!$p.HasExited) {$p.Kill(); $p.WaitForExit()}}
+          } finally {Pop-Location}
+          if(!$proof){throw 'Missing functional result'}
+          $sha=(Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          $tag=$package.Substring('livekit-'.Length).Replace('-windows-x64.zip','')
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final Windows program started';core="Pass: $proof";chinese='Pass: exercised extracted ZIP from Chinese directory';category='live';upstream='livekit/livekit';version=$tag} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          Add-Type -AssemblyName System.Drawing
+          $image=[Drawing.Bitmap]::new(960,540)
+          $gfx=[Drawing.Graphics]::FromImage($image)
+          $font=[Drawing.Font]::new('Segoe UI',20)
+          try{
+              $gfx.Clear([Drawing.Color]::MidnightBlue)
+              $text="livekit $tag`n`n$proof`n`nWindows x64 | GitHub Actions $env:GITHUB_RUN_ID"
+              $gfx.DrawString($text,$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(40,55,870,430))
+              $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally {$font.Dispose();$gfx.Dispose();$image.Dispose()}
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
