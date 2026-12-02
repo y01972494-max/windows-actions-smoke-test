@@ -38,10 +38,17 @@ jobs:
           Expand-Archive -LiteralPath upstream/node.zip -DestinationPath upstream/node
           $root='upstream/node/node-v24.21.0-win-x64'
           Copy-Item -LiteralPath (Join-Path $root 'node.exe'),(Join-Path $root 'LICENSE') -Destination staging/runtime
+          # Pin the fixture encoder because it is absent on some hosted Windows images.
+          $encoderURL='https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+          $encoderArchive='upstream/ffmpeg.zip'
+          Invoke-WebRequest $encoderURL -OutFile $encoderArchive -TimeoutSec 120
+          if((Get-FileHash -LiteralPath $encoderArchive).Hash -cne 'B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD'){throw 'Fixture encoder archive digest mismatch'}
+          Expand-Archive -LiteralPath $encoderArchive -DestinationPath upstream/ffmpeg
+          $encoder=(Resolve-Path -LiteralPath upstream/ffmpeg/ffmpeg-9.1-essentials_build/bin/ffmpeg.exe).Path
           foreach($fixture in @(@('red','320x180'),@('blue','256x144'))){
               $key=$fixture[0]
               $size=$fixture[1]
-              & ffmpeg.exe -hide_banner -loglevel error -f lavfi -i "color=c=${key}:s=${size}:r=12" -t 8 -an -pix_fmt yuv420p -c:v libx264 -g 12 -keyint_min 12 -sc_threshold 0 -f hls -hls_time 1 -hls_playlist_type event -hls_flags omit_endlist -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_segment_filename "staging/$key/segment%02d.m4s" "staging/$key/index.m3u8"
+              & $encoder -hide_banner -loglevel error -f lavfi -i "color=c=${key}:s=${size}:r=12" -t 8 -an -pix_fmt yuv420p -c:v libx264 -g 12 -keyint_min 12 -sc_threshold 0 -f hls -hls_time 1 -hls_playlist_type event -hls_flags omit_endlist -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_segment_filename "staging/$key/segment%02d.m4s" "staging/$key/index.m3u8"
               $manifest=Get-Content -LiteralPath "staging/$key/index.m3u8" -Raw
               if(!$manifest.Contains('#EXT-X-PLAYLIST-TYPE:EVENT') -or $manifest.Contains('#EXT-X-ENDLIST')){throw 'Expected a live HLS event playlist'}
           }
@@ -139,16 +146,22 @@ jobs:
             const browser = await chromium.launch({ executablePath: process.env.EDGE_EXE, headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
             try {
               const page = await browser.newPage({ viewport: { width: 1040, height: 820 } });
+              page.on('pageerror', error => console.error(error));
+              page.on('requestfailed', request => console.error('Request failed', request.url(), request.failure()?.errorText));
               await page.goto(url);
               for (const [id, width, height, channel] of [['red', 320, 180, 0], ['blue', 256, 144, 2]]) {
                 const received = page.waitForResponse(r => r.url().includes('/' + id + '/segment') && r.ok());
                 await page.locator('#' + id).click();
-                await received;
-                await page.waitForFunction(([w, h]) => {
-                  const video = document.getElementById('video');
-                  return video.dataset.live === 'true' && video.videoWidth === w && video.videoHeight === h &&
-                    video.currentTime > 0.25 && !video.paused && video.readyState >= 2;
-                }, [width, height], { timeout: 25000 });
+                try {
+                  await received;
+                  await page.waitForFunction(([w, h]) => {
+                    const video = document.getElementById('video');
+                    return video.dataset.live === 'true' && video.videoWidth === w && video.videoHeight === h &&
+                      video.currentTime > 0.25 && !video.paused && video.readyState >= 2;
+                  }, [width, height], { timeout: 25000 });
+                } catch (error) {
+                  throw new Error(`${id}: ${await page.locator('#status').textContent()}`, { cause: error });
+                }
                 const pixel = await page.locator('#video').evaluate(video => {
                   const canvas = document.createElement('canvas');
                   canvas.width = canvas.height = 1;
