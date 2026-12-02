@@ -10,7 +10,8 @@
 # offline-test: google-deepmind/optax ai v0.2.9
 # offline-test: online-ml/river ai 0.27.0
 # offline-test: johannfaouzi/pyts ai 0.14.1
-# retry-failed-run: 46816343132
+# offline-test: google/langextract ai v1.7.2
+# retry-failed-run: 46811306493
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -172,6 +173,16 @@ jobs:
           def extract_cases(distribution, category, wheel=None, sdist=None):
               name = re.sub(r"[-_.]+", "-", distribution.lower())
               filename = Path(wheel).name if wheel else ""
+              if category == "ai" and name == "langextract" and filename == "langextract-1.7.2-py3-none-any.whl":
+                  source = "https://github.com/google/langextract/blob/v1.7.2/langextract/resolver.py"
+                  return [
+                      dict(operation="align-model-extractions", text="Order A12 includes two cameras.",
+                           annotations=[{"order": "A12"}, {"product": "cameras"}],
+                           expected=[["order", "A12", 6, 9], ["product", "cameras", 23, 30]], source=source),
+                      dict(operation="align-model-extractions", text="Ada Lovelace sells three lenses.",
+                           annotations=[{"seller": "Ada Lovelace"}, {"product": "lenses"}],
+                           expected=[["seller", "Ada Lovelace", 0, 12], ["product", "lenses", 25, 31]], source=source),
+                  ]
               if category == "ai" and name == "optax" and filename == "optax-0.2.9-py3-none-any.whl":
                   source = "https://optax.readthedocs.io/en/stable/api/optimizers.html#optax.sgd"
                   return [
@@ -482,6 +493,24 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "align-model-extractions":
+                          from langextract.resolver import Resolver
+                          resolver = Resolver(fence_output=False)
+                          annotations = json.dumps({"extractions": case["annotations"]})
+                          extractions = resolver.resolve(annotations)
+                          aligned = resolver.align(extractions, case["text"], token_offset=0, char_offset=0,
+                                                   enable_fuzzy_alignment=False, accept_match_lesser=False)
+                          actual = []
+                          for extraction in aligned:
+                              span = extraction.char_interval
+                              if not span or case["text"][span.start_pos:span.end_pos] != extraction.extraction_text:
+                                  raise ValueError(f"Extraction is not aligned to source text: {extraction!r}")
+                              actual.append([extraction.extraction_class, extraction.extraction_text,
+                                             span.start_pos, span.end_pos])
+                          if not compare(actual, case["expected"]):
+                              raise ValueError(f"Unexpected fields or character ranges: {actual}")
+                          print(f"Resolve model output and align {case['text']!r} => {actual}")
+                          continue
                       if case.get("operation") == "aggregate-series":
                           from pyts.approximation import PiecewiseAggregateApproximation
                           model = PiecewiseAggregateApproximation(window_size=case["window"])
