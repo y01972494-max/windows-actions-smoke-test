@@ -49,6 +49,14 @@ jobs:
           if((Get-Item -LiteralPath "delivery/$archive").Length -gt 512MB){throw 'Delivery exceeds the collection package limit'}
           Expand-Archive -LiteralPath $source -DestinationPath controller-src
           Move-Item -LiteralPath "controller-src/cherry-studio-$commit" -Destination controller
+          # The upstream controller decodes CIM output as UTF-8. Make Windows
+          # PowerShell emit UTF-8 so its ownership checks see the Chinese path.
+          $processPath=(Resolve-Path -LiteralPath controller/scripts/e2e/regression/process.ts).Path
+          $processSource=[IO.File]::ReadAllText($processPath)
+          $cim='`(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").'
+          if([regex]::Matches($processSource,[regex]::Escape($cim)).Count -ne 2){throw 'Unexpected upstream process identity reader'}
+          $utf8Cim='`[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); '+$cim.Substring(1)
+          [IO.File]::WriteAllText($processPath,$processSource.Replace($cim,$utf8Cim),[Text.UTF8Encoding]::new($false))
           & git -C controller init --quiet
           "WAREHOUSE_PACKAGE=$archive" >> $env:GITHUB_ENV
           "WAREHOUSE_INSTALLER=$asset" >> $env:GITHUB_ENV
