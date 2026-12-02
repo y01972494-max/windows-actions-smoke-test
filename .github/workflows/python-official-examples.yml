@@ -14,7 +14,7 @@
 # offline-test: python-adaptive/adaptive ai v1.5.5
 # offline-test: openai/openai-agents-python ai v0.26.2
 # offline-test: haris-musa/excel-mcp-server ai v2.3.8
-# retry-failed-run: 46935565155
+# retry-failed-run: 46937558686
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -517,10 +517,10 @@ jobs:
                           ]
                           for tool, arguments in calls:
                               result = await session.call_tool(tool, arguments)
-                              if result.isError:
+                              if result.is_error:
                                   raise RuntimeError(f"{tool} failed: {result.content}")
                           expected = [[case["order"], case["quantity"], case["price"], case["expected"]]]
-                          evidence = result.structuredContent or {}
+                          evidence = result.structured_content or {}
                           if evidence.get("values") != expected or evidence.get("uncalculated"):
                               raise RuntimeError(f"Unexpected workbook row: {evidence}")
                           return evidence["values"][0]
@@ -813,6 +813,9 @@ jobs:
           if($upstream -ceq 'google/langextract' -and $tag -ceq 'v1.7.2'){
               # The publisher's pure-Python Protobuf wheel avoids bundling the native upb extension.
               $runtimeExtras=@('https://files.pythonhosted.org/packages/e4/04/d52c7016b04b6c5108f26691f9d33ec82a9b65d041f1a9c771137693d618/protobuf-7.36.2-py3-none-any.whl#sha256=bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e')
+          }
+          if($upstream -ceq 'haris-musa/excel-mcp-server' -and $tag -ceq 'v2.3.8'){
+              $runtimeExtras=@('mcp==2.3.0')
           }
           & python -m pip --isolated install --only-binary=:all: --no-compile --disable-pip-version-check --index-url https://pypi.org/simple --target staging/runtime/libs --report resolved.json "${dist}==$version" @runtimeExtras
           if($LASTEXITCODE -ne 0){throw 'Failed to assemble binary-only dependency set'}
