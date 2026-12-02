@@ -1,4 +1,5 @@
-# retry-failed-run: 46790460033
+# retry-failed-run: 46808368795
+# retry-failed-run: 46800039274
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -82,7 +83,8 @@ jobs:
           DOMAIN = {
               "ai": (r"tokeniz|token_id|predict|classif|inference|embed|forecast|segment|stemming|lemmati|quantiz|softmax|attention"
                      r"|confusion_matrix|f1_score|precision_score|recall_score|bleu_score|word_error_rate|box_iou|non_max_suppression"
-                     r"|(?:^|_)(?:dtw|soft_dtw|lcss|barycenter)(?:$|_)|mean_absolute_scaled_error|pinball_loss"),
+                     r"|(?:^|_)(?:dtw|soft_dtw|lcss|barycenter)(?:$|_)|mean_absolute_scaled_error|pinball_loss"
+                     r"|spectral_centroid|spectral_entropy|mel_spectrogram|cosine_similarity|cross_entropy|ctc_loss"),
               "ecommerce": (r"payment|checkout|order_item|sku|inventory|currency|cart_item|line_item|sale_price"
                             r"|discount_amount|tax_amount|order_total|unit_price|shipping_rate"),
               "short-video": (r"subtitle|timecode|frame_rate|framerate|video_frame|video_clip|video_codec"
@@ -150,7 +152,8 @@ jobs:
                       try:
                           with archive.extractfile(member) as infile:
                               tree = ast.parse(infile.read(), filename=member.name)
-                          yield from test_assertions(tree, f"sdist/{path}", category)
+                              prefix = "git" if Path(archive_path).name == "tagged-tests.tar.gz" else "sdist"
+                              yield from test_assertions(tree, f"{prefix}/{path}", category)
                       except (SyntaxError, ValueError, RecursionError):
                           continue
           
@@ -334,7 +337,7 @@ jobs:
                       continue
                   parameters = published_parameters(fn)
                   constants = {}
-                  for stmt in fn.body:
+                  for pos, stmt in enumerate(fn.body):
                       if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
                           local = stmt.targets[0].id
                           constants.pop(local, None)
@@ -366,6 +369,14 @@ jobs:
                           call, target = stmt.value.args
                       else:
                           continue
+                      # Only use an assignment immediately preceding the assertion.
+                      # Never follow an output through mutation, reassignment or a branch.
+                      if isinstance(call, ast.Name) and pos:
+                          previous = fn.body[pos - 1]
+                          if (isinstance(previous, ast.Assign) and len(previous.targets) == 1
+                                  and isinstance(previous.targets[0], ast.Name) and previous.targets[0].id == call.id
+                                  and isinstance(previous.value, ast.Call)):
+                              call = previous.value
                       if not isinstance(call, ast.Call) or not (call.args or call.keywords):
                           continue
                       if isinstance(call.func, ast.Name):
@@ -528,12 +539,27 @@ jobs:
           & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName
           if($LASTEXITCODE -eq 3){
               $sourceArchive=@($root.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.filename.EndsWith('.tar.gz') -and $_.size -gt 0 -and $_.size -le 25165824 -and ([uri]$_.url).Scheme -ceq 'https' -and ([uri]$_.url).Host -ceq 'files.pythonhosted.org' -and $_.digests.sha256 -cmatch '^[a-f0-9]{64}$'})
-              if($sourceArchive.Count -ne 1){throw 'No qualifying examples in wheel or inspectable publisher source archive'}
-              Invoke-WebRequest $sourceArchive[0].url -OutFile examples-source.tar.gz -MaximumRedirection 0 -TimeoutSec 30
-              if((Get-Item examples-source.tar.gz).Length -ne $sourceArchive[0].size -or (Get-FileHash examples-source.tar.gz).Hash -ine $sourceArchive[0].digests.sha256){throw 'Published example source digest mismatch'}
-              & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName examples-source.tar.gz
-              if($LASTEXITCODE -ne 0){throw 'No qualifying offline cases in root wheel and tagged-version publisher tests'}
-              ($sourceArchive[0].url+' SHA-256: '+$sourceArchive[0].digests.sha256)|Set-Content staging/功能样例来源.txt -Encoding utf8
+              $sampleStatus=3
+              if($sourceArchive.Count -eq 1){
+                  Invoke-WebRequest $sourceArchive[0].url -OutFile examples-source.tar.gz -MaximumRedirection 0 -TimeoutSec 30
+                  if((Get-Item examples-source.tar.gz).Length -ne $sourceArchive[0].size -or (Get-FileHash examples-source.tar.gz).Hash -ine $sourceArchive[0].digests.sha256){throw 'Published example source digest mismatch'}
+                  & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName examples-source.tar.gz
+                  $sampleStatus=$LASTEXITCODE
+                  if($sampleStatus -eq 0){($sourceArchive[0].url+' SHA-256: '+$sourceArchive[0].digests.sha256)|Set-Content staging/功能样例来源.txt -Encoding utf8}
+              }
+              if($sampleStatus -eq 3){
+                  $commit=Invoke-RestMethod "https://api.github.com/repos/$upstream/commits/$tag" -Headers $headers
+                  $tree=$commit.commit.tree.sha
+                  if($commit.sha -cnotmatch '^[a-f0-9]{40}$' -or $tree -cnotmatch '^[a-f0-9]{40}$'){throw 'Incomplete tagged commit'}
+                  Invoke-WebRequest "https://api.github.com/repos/$upstream/git/trees/${tree}?recursive=1" -Headers $headers -OutFile tagged-tree.json -TimeoutSec 25
+                  [IO.File]::WriteAllBytes((Join-Path $PWD 'tagged-examples.py'),[Convert]::FromBase64String('IiIiRmV0Y2ggYm91bmRlZCwgaW1tdXRhYmxlIHVwc3RyZWFtIHRlc3Qgc291cmNlcyBmb3Igc3RhdGljIGV4YW1wbGUgZXh0cmFjdGlvbi4iIiIKaW1wb3J0IGNvbmN1cnJlbnQuZnV0dXJlcwppbXBvcnQgaGFzaGxpYgppbXBvcnQgaW8KaW1wb3J0IGpzb24KaW1wb3J0IHJlCmltcG9ydCBzeXMKaW1wb3J0IHRhcmZpbGUKaW1wb3J0IHVybGxpYi5wYXJzZQppbXBvcnQgdXJsbGliLnJlcXVlc3QKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoLCBQdXJlUG9zaXhQYXRoCgoKZGVmIHNlbGVjdF90ZXN0cyhlbnRyaWVzLCBkb21haW4pOgogICAgZWxpZ2libGUgPSBbXQogICAgZm9yIGVudHJ5IGluIGVudHJpZXM6CiAgICAgICAgcGF0aCA9IFB1cmVQb3NpeFBhdGgoZW50cnlbInBhdGgiXSkKICAgICAgICBpZiAoZW50cnlbInR5cGUiXSAhPSAiYmxvYiIgb3Igbm90IDAgPCBlbnRyeS5nZXQoInNpemUiLCAwKSA8PSAyNTAwMDAKICAgICAgICAgICAgICAgIG9yIG5vdCByZS5mdWxsbWF0Y2gociJbYS1mMC05XXs0MH0iLCBlbnRyeVsic2hhIl0pIG9yIHBhdGguaXNfYWJzb2x1dGUoKQogICAgICAgICAgICAgICAgb3IgYW55KHBhcnQgaW4geyIuIiwgIi4uIiwgInZlbmRvciIsICJ0aGlyZF9wYXJ0eSIsICJub2RlX21vZHVsZXMifSBmb3IgcGFydCBpbiBwYXRoLnBhcnRzKQogICAgICAgICAgICAgICAgb3Igbm90IHJlLmZ1bGxtYXRjaChyIig/OnRlc3RfLit8LitfdGVzdClcLnB5IiwgcGF0aC5uYW1lKSk6CiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgc2NvcmUgPSAoYm9vbChyZS5zZWFyY2goZG9tYWluLCBwYXRoLnN0ZW0sIHJlLkkpKSwgYm9vbChyZS5zZWFyY2goZG9tYWluLCBzdHIocGF0aCksIHJlLkkpKSkKICAgICAgICBlbGlnaWJsZS5hcHBlbmQoKHNjb3JlLCBlbnRyeSkpCiAgICBlbGlnaWJsZS5zb3J0KGtleT1sYW1iZGEgcGFpcjogKG5vdCBwYWlyWzBdWzBdLCBub3QgcGFpclswXVsxXSwgbGVuKHBhaXJbMV1bInBhdGgiXSksIHBhaXJbMV1bInBhdGgiXSkpCiAgICByZXR1cm4gW2VudHJ5IGZvciBfLCBlbnRyeSBpbiBlbGlnaWJsZVs6MTJdXQoKCmRlZiBmZXRjaChyZXBvLCBjb21taXQsIGVudHJ5KToKICAgIHVybCA9IGYiaHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL3tyZXBvfS97Y29tbWl0fS8iICsgdXJsbGliLnBhcnNlLnF1b3RlKGVudHJ5WyJwYXRoIl0pCiAgICB3aXRoIHVybGxpYi5yZXF1ZXN0LnVybG9wZW4odXJsLCB0aW1lb3V0PTE1KSBhcyByZXNwb25zZToKICAgICAgICBkYXRhID0gcmVzcG9uc2UucmVhZChlbnRyeVsic2l6ZSJdICsgMSkKICAgIGhlYWRlciA9IGYiYmxvYiB7bGVuKGRhdGEpfVwwIi5lbmNvZGUoImFzY2lpIikKICAgIGlmIGxlbihkYXRhKSAhPSBlbnRyeVsic2l6ZSJdIG9yIGhhc2hsaWIuc2hhMShoZWFkZXIgKyBkYXRhKS5oZXhkaWdlc3QoKSAhPSBlbnRyeVsic2hhIl06CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigiVXBzdHJlYW0gdGVzdCBjb250ZW50IGRpZmZlcnMgZnJvbSB0aGUgb2ZmaWNpYWwgR2l0IHRyZWUiKQogICAgcmV0dXJuIGRhdGEKCgppZiBfX25hbWVfXyA9PSAiX19tYWluX18iOgogICAgaW1wb3J0IHJ1bnB5CiAgICByZXBvLCBjb21taXQsIGNhdGVnb3J5ID0gc3lzLmFyZ3ZbMTpdCiAgICBpZiBub3QgcmUuZnVsbG1hdGNoKHIiW1x3Li1dKy9bXHcuLV0rIiwgcmVwbykgb3Igbm90IHJlLmZ1bGxtYXRjaChyIlthLWYwLTldezQwfSIsIGNvbW1pdCk6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigiSW52YWxpZCB1cHN0cmVhbSBzb3VyY2UiKQogICAgZG9tYWluID0gcnVucHkucnVuX3BhdGgoInN0YWdpbmcvc2FtcGxlLnB5IilbIkRPTUFJTiJdW2NhdGVnb3J5XQogICAgdHJlZSA9IGpzb24ubG9hZHMoUGF0aCgidGFnZ2VkLXRyZWUuanNvbiIpLnJlYWRfdGV4dChlbmNvZGluZz0idXRmLTgtc2lnIikpCiAgICBlbnRyaWVzID0gc2VsZWN0X3Rlc3RzKHRyZWVbInRyZWUiXSwgZG9tYWluKQogICAgd2l0aCB0YXJmaWxlLm9wZW4oInRhZ2dlZC10ZXN0cy50YXIuZ3oiLCAidzpneiIpIGFzIGFyY2hpdmUsIGNvbmN1cnJlbnQuZnV0dXJlcy5UaHJlYWRQb29sRXhlY3V0b3IobWF4X3dvcmtlcnM9MykgYXMgcG9vbDoKICAgICAgICBmb3IgZW50cnksIGRhdGEgaW4gemlwKGVudHJpZXMsIHBvb2wubWFwKGxhbWJkYSBlOiBmZXRjaChyZXBvLCBjb21taXQsIGUpLCBlbnRyaWVzKSwgc3RyaWN0PVRydWUpOgogICAgICAgICAgICBpbmZvID0gdGFyZmlsZS5UYXJJbmZvKGNvbW1pdCArICIvIiArIGVudHJ5WyJwYXRoIl0pCiAgICAgICAgICAgIGluZm8uc2l6ZSA9IGxlbihkYXRhKQogICAgICAgICAgICBhcmNoaXZlLmFkZGZpbGUoaW5mbywgaW8uQnl0ZXNJTyhkYXRhKSkKICAgIHByaW50KGYiSW5zcGVjdGVkIHtsZW4oZW50cmllcyl9IHVwc3RyZWFtIHRlc3QgZmlsZXMgYXQge2NvbW1pdH07IHRyZWUgdHJ1bmNhdGVkOiB7dHJlZS5nZXQoJ3RydW5jYXRlZCcsIEZhbHNlKX0iKQo='))
+                  & python -I -S tagged-examples.py $upstream $commit.sha $category
+                  if($LASTEXITCODE -ne 0){throw 'Publisher tests could not be verified against the tagged Git tree'}
+                  & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName tagged-tests.tar.gz
+                  $sampleStatus=$LASTEXITCODE
+                  if($sampleStatus -eq 0){("https://github.com/$upstream/tree/"+$commit.sha)|Set-Content staging/功能样例来源.txt -Encoding utf8}
+              }
+              if($sampleStatus -ne 0){throw 'No qualifying offline cases in the root wheel, published source and inspected tagged tests'}
           } elseif($LASTEXITCODE -ne 0){throw 'Official wheel example inspection failed'}
           $embed='https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
           Invoke-WebRequest $embed -OutFile runtime.zip
