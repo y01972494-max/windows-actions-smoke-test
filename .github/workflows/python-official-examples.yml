@@ -13,7 +13,8 @@
 # offline-test: google/langextract ai v1.7.2
 # offline-test: python-adaptive/adaptive ai v1.5.5
 # offline-test: openai/openai-agents-python ai v0.26.2
-# retry-failed-run: 46925021572
+# offline-test: haris-musa/excel-mcp-server ai v2.3.8
+# retry-failed-run: 46811456714
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -81,6 +82,7 @@ jobs:
           @'
           """Select published, literal input/output examples; execute only the packaged public functions."""
           import ast
+          import asyncio
           import doctest
           import importlib
           import importlib.metadata
@@ -89,6 +91,7 @@ jobs:
           import re
           import sys
           import tarfile
+          import tempfile
           import zipfile
           from pathlib import Path, PurePosixPath
           
@@ -188,6 +191,12 @@ jobs:
                   return [
                       dict(operation="run-local-agent-tool", values=[3, 7], expected="result=21", source=source),
                       dict(operation="run-local-agent-tool", values=[-4, 2], expected="result=-8", source=source),
+                  ]
+              if category == "ai" and name == "excel-mcp-server" and filename == "excel_mcp_server-2.3.8-py3-none-any.whl":
+                  source = "https://github.com/haris-musa/excel-mcp-server/blob/v2.3.8/TOOLS.md#read_range"
+                  return [
+                      dict(operation="excel-order-total", order="样例 A", quantity=3, price=12, expected=36, source=source),
+                      dict(operation="excel-order-total", order="样例 B", quantity=5, price=7, expected=35, source=source),
                   ]
               if category == "ai" and name == "langextract" and filename == "langextract-1.7.2-py3-none-any.whl":
                   source = "https://github.com/google/langextract/blob/v1.7.2/langextract/resolver.py"
@@ -483,6 +492,40 @@ jobs:
                               continue
           
           
+          async def excel_order_total(case):
+              from mcp import ClientSession, StdioServerParameters
+              from mcp.client.stdio import stdio_client
+          
+              with tempfile.TemporaryDirectory(prefix="本地订单表-") as directory:
+                  server = StdioServerParameters(
+                      command=sys.executable,
+                      args=["-m", "excel_mcp", "stdio", "--allow-dir", directory],
+                      env={"EXCEL_FILES_PATH": "", "EXCEL_MCP_READ_ONLY": "0", "EXCEL_MCP_ALLOW_VBA_WRITE": "0"},
+                  )
+                  async with asyncio.timeout(35), stdio_client(server) as (reader, writer):
+                      async with ClientSession(reader, writer) as session:
+                          await session.initialize()
+                          path = "订单样例.xlsx"
+                          sheet = "订单"
+                          calls = [
+                              ("create_workbook", {"path": path, "sheets": [sheet]}),
+                              ("write_range", {"path": path, "sheet": sheet, "at": "A1", "rows": [
+                                  ["订单", "数量", "单价", "金额"],
+                                  [case["order"], case["quantity"], case["price"], "=B2*C2"],
+                              ]}),
+                              ("read_range", {"path": path, "sheet": sheet, "range": "A2:D2", "mode": "values"}),
+                          ]
+                          for tool, arguments in calls:
+                              result = await session.call_tool(tool, arguments)
+                              if result.isError:
+                                  raise RuntimeError(f"{tool} failed: {result.content}")
+                          expected = [[case["order"], case["quantity"], case["price"], case["expected"]]]
+                          evidence = result.structuredContent or {}
+                          if evidence.get("values") != expected or evidence.get("uncalculated"):
+                              raise RuntimeError(f"Unexpected workbook row: {evidence}")
+                          return evidence["values"][0]
+          
+          
           def compare(actual, expected):
               if isinstance(actual, tuple):
                   actual = list(actual)
@@ -509,6 +552,10 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "excel-order-total":
+                          row = asyncio.run(excel_order_total(case))
+                          print(f"Excel MCP wrote and calculated {row[0]}: {row[1]} × {row[2]} = {row[3]}")
+                          continue
                       if case.get("operation") == "adaptive-sampling":
                           from adaptive import Learner1D
                           learner = Learner1D(lambda value: value * value, bounds=tuple(case["bounds"]))
@@ -814,7 +861,7 @@ jobs:
                   }
                   $claims=$reviewedNotice[5]
               }
-              if(!$claims -and $key -ceq 'pywin32/312' -and $upstream -ceq 'openai/openai-agents-python' -and $tag -ceq 'v0.26.2' -and $hash -ceq 'b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/mhammond/pywin32'){
+              if(!$claims -and $key -ceq 'pywin32/312' -and $hash -ceq 'b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/mhammond/pywin32'){
                   # The official wheel has multiple licenses. Keep its notices and supply
                   # the corresponding b312 source, including the LGPL adodbapi subtree.
                   $noticeDir='staging/runtime/libs/pywin32-312.dist-info/licenses'
