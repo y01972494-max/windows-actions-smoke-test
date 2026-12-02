@@ -1,4 +1,3 @@
-# retry-failed-run: 46765990599
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -73,16 +72,20 @@ jobs:
           import math
           import re
           import sys
+          import tarfile
           import zipfile
           from pathlib import Path, PurePosixPath
           
           ROOT = Path(__file__).resolve().parent
           CASES = ROOT / "功能样例.json"
           DOMAIN = {
-              "ai": r"tokeniz|token_id|predict|classif|inference|embed|forecast|segment|stemming|lemmati|quantiz|softmax|attention",
-              "ecommerce": r"payment|checkout|order_item|sku|inventory|currency|cart_item|line_item|sale_price",
-              "short-video": r"subtitle|timecode|frame_rate|framerate|video_frame|video_clip|video_codec",
-              "live": r"rtmp|playlist|hls_|livestream|stream_key|m3u8|stream_url",
+              "ai": (r"tokeniz|token_id|predict|classif|inference|embed|forecast|segment|stemming|lemmati|quantiz|softmax|attention"
+                     r"|confusion_matrix|f1_score|precision_score|recall_score|bleu_score|word_error_rate|box_iou|non_max_suppression"),
+              "ecommerce": (r"payment|checkout|order_item|sku|inventory|currency|cart_item|line_item|sale_price"
+                            r"|discount_amount|tax_amount|order_total|unit_price|shipping_rate"),
+              "short-video": (r"subtitle|timecode|frame_rate|framerate|video_frame|video_clip|video_codec"
+                              r"|srt_time|vtt_time|frame_timestamp|rgb_to_yuv|yuv_to_rgb"),
+              "live": r"rtmp|playlist|hls_|livestream|stream_key|m3u8|stream_url|media_sequence|mpegts|dash_manifest",
           }
           
           
@@ -130,7 +133,27 @@ jobs:
               return list(results.values())
           
           
-          def extract_cases(distribution, category, wheel=None):
+          def source_assertions(archive_path, category):
+              total = 0
+              with tarfile.open(archive_path, "r|gz") as archive:
+                  for index, member in enumerate(archive):
+                      total += max(member.size, 0)
+                      if index >= 20000 or total > 128 * 1024 * 1024:
+                          return
+                      path = PurePosixPath(member.name)
+                      if (not member.isfile() or not 0 < member.size <= 500000 or path.suffix != ".py"
+                              or not (path.stem.startswith("test_") or path.stem.endswith("_test"))
+                              or ".." in path.parts or path.is_absolute()):
+                          continue
+                      try:
+                          with archive.extractfile(member) as infile:
+                              tree = ast.parse(infile.read(), filename=member.name)
+                          yield from test_assertions(tree, f"sdist/{path}", category)
+                      except (SyntaxError, ValueError, RecursionError):
+                          continue
+          
+          
+          def extract_cases(distribution, category, wheel=None, sdist=None):
               if distribution.lower() == "openvino" and category == "ai":
                   source = "https://github.com/openvinotoolkit/openvino/blob/2026.5.0/docs/articles_en/assets/snippets/ov_model_snippets.py"
                   return [dict(operation="openvino-affine", values=values, expected=expected, source=source)
@@ -149,10 +172,10 @@ jobs:
                   source = "https://optuna.readthedocs.io/en/stable/tutorial/10_key_features/001_first.html"
                   return [dict(operation="optuna-quadratic", candidates=[-2, 0, 2, 4], optimum=center,
                                expected={"x": center, "loss": 0}, source=source) for center in (0, 2)]
-              return selected_cases(published_examples(distribution, category, wheel))
+              return selected_cases(published_examples(distribution, category, wheel, sdist))
           
           
-          def published_examples(distribution, category, wheel):
+          def published_examples(distribution, category, wheel, sdist):
               modules = set()
               tests = []
               for file, read in python_sources(distribution, wheel):
@@ -165,9 +188,8 @@ jobs:
                       except (SyntaxError, ValueError, RecursionError):
                           pass
                       continue
-                  if any(not part.isidentifier() or part.startswith("_")
-                                                  or part in {"tests", "testing", "examples", "vendor", "vendored"}
-                                                  for part in file.parts[:-1]):
+                  if any(part.startswith("_") or part in {"tests", "testing", "examples", "vendor", "vendored"}
+                         for part in file.parts[:-1]):
                       continue
                   stem = file.stem
                   if stem.startswith("_") and stem != "__init__":
@@ -214,6 +236,37 @@ jobs:
               for record in tests:
                   if (record["module"], record["function"]) in modules:
                       yield record
+              if sdist:
+                  for record in source_assertions(sdist, category):
+                      if (record["module"], record["function"]) in modules:
+                          yield record
+          
+          
+          def published_parameters(fn):
+              if not fn.decorator_list:
+                  return [{}]
+              if len(fn.decorator_list) != 1:
+                  return []
+              mark = fn.decorator_list[0]
+              if not (isinstance(mark, ast.Call) and isinstance(mark.func, ast.Attribute)
+                      and mark.func.attr == "parametrize" and isinstance(mark.func.value, ast.Attribute)
+                      and mark.func.value.attr == "mark" and isinstance(mark.func.value.value, ast.Name)
+                      and mark.func.value.value.id == "pytest" and len(mark.args) == 2 and not mark.keywords):
+                  return []
+              try:
+                  names = ast.literal_eval(mark.args[0])
+                  names = [n.strip() for n in names.split(",")] if isinstance(names, str) else names
+                  rows = literal(mark.args[1])
+                  if not isinstance(names, (list, tuple)) or not names or not all(isinstance(n, str) and n.isidentifier() for n in names):
+                      return []
+                  if len(set(names)) != len(names) or not isinstance(rows, list) or len(rows) > 256:
+                      return []
+                  if len(names) == 1:
+                      return [{names[0]: row} for row in rows]
+                  return [dict(zip(names, row, strict=True)) for row in rows
+                          if isinstance(row, list) and len(row) == len(names)]
+              except (ValueError, SyntaxError, TypeError, OverflowError):
+                  return []
           
           
           def test_assertions(tree, file, category):
@@ -226,14 +279,25 @@ jobs:
                       for alias in node.names:
                           if alias.asname or "." not in alias.name:
                               imports[alias.asname or alias.name] = (alias.name, None)
-              for fn in tree.body:
+              functions = list(tree.body)
+              for cls in tree.body:
+                  if isinstance(cls, ast.ClassDef) and cls.name.startswith("Test"):
+                      functions.extend(cls.body)
+              for fn in functions:
                   if not isinstance(fn, ast.FunctionDef) or not fn.name.startswith("test_"):
                       continue
+                  parameters = published_parameters(fn)
                   for stmt in fn.body:
                       expr = stmt.test if isinstance(stmt, ast.Assert) else None
-                      if not isinstance(expr, ast.Compare) or len(expr.ops) != 1 or not isinstance(expr.ops[0], ast.Eq):
+                      if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], ast.Eq):
+                          call, target = expr.left, expr.comparators[0]
+                      elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                            and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "assertEqual"
+                            and isinstance(stmt.value.func.value, ast.Name) and stmt.value.func.value.id == "self"
+                            and len(stmt.value.args) == 2 and not stmt.value.keywords):
+                          call, target = stmt.value.args
+                      else:
                           continue
-                      call = expr.left
                       if not isinstance(call, ast.Call) or not (call.args or call.keywords):
                           continue
                       if isinstance(call.func, ast.Name):
@@ -245,20 +309,23 @@ jobs:
                           continue
                       if not module or not name or not re.search(DOMAIN[category], name, re.I):
                           continue
-                      try:
-                          args = [literal(arg) for arg in call.args]
-                          kwargs = {kw.arg: literal(kw.value) for kw in call.keywords if kw.arg}
-                          expected = literal(expr.comparators[0])
-                          if len(kwargs) != len(call.keywords) or expected in (None, "", [], {}) or type(expected) is bool:
+                      for bindings in parameters:
+                          def value(node):
+                              return bindings[node.id] if isinstance(node, ast.Name) else literal(node)
+                          try:
+                              args = [value(arg) for arg in call.args]
+                              kwargs = {kw.arg: value(kw.value) for kw in call.keywords if kw.arg}
+                              expected = value(target)
+                              if len(kwargs) != len(call.keywords) or expected in (None, "", [], {}) or type(expected) is bool:
+                                  continue
+                              if any(expected == arg for arg in [*args, *kwargs.values()]):
+                                  continue
+                              record = dict(module=module, function=name, args=args, kwargs=kwargs,
+                                            expected=expected, source=f"{file}:{stmt.lineno}")
+                              if len(json.dumps(record, ensure_ascii=False)) <= 2000:
+                                  yield record
+                          except (KeyError, SyntaxError, ValueError, TypeError, OverflowError):
                               continue
-                          if any(expected == arg for arg in [*args, *kwargs.values()]):
-                              continue
-                          record = dict(module=module, function=name, args=args, kwargs=kwargs,
-                                        expected=expected, source=f"{file}:{stmt.lineno}")
-                          if len(json.dumps(record, ensure_ascii=False)) <= 2000:
-                              yield record
-                      except (SyntaxError, ValueError, TypeError, OverflowError):
-                          continue
           
           
           def compare(actual, expected):
@@ -279,9 +346,10 @@ jobs:
           
           if __name__ == "__main__":
               if sys.argv[1:2] == ["--prepare"]:
-                  cases = extract_cases(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
+                  cases = extract_cases(*sys.argv[2:])
                   if len({json.dumps(case["expected"], sort_keys=True) for case in cases}) < 2:
-                      raise SystemExit("No two distinct domain-specific published examples with concrete expected results")
+                      print("No two distinct domain-specific published examples with concrete expected results", file=sys.stderr)
+                      raise SystemExit(3)
                   CASES.write_text(json.dumps(cases, ensure_ascii=False, indent=2), encoding="utf-8")
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
@@ -363,7 +431,15 @@ jobs:
           $published=@($root.urls|Where-Object {$_.filename -ceq $wheel[0].Name -and !$_.yanked -and $_.digests.sha256 -ceq $rootDigest -and ([uri]$_.url).Scheme -ceq 'https' -and ([uri]$_.url).Host -ceq 'files.pythonhosted.org'})
           if($published.Count -ne 1){throw 'Official root wheel digest mismatch'}
           & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName
-          if($LASTEXITCODE -ne 0){throw 'No suitable published functional examples in the official Windows wheel'}
+          if($LASTEXITCODE -eq 3){
+              $sourceArchive=@($root.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.filename.EndsWith('.tar.gz') -and $_.size -gt 0 -and $_.size -le 25165824 -and ([uri]$_.url).Scheme -ceq 'https' -and ([uri]$_.url).Host -ceq 'files.pythonhosted.org' -and $_.digests.sha256 -cmatch '^[a-f0-9]{64}$'})
+              if($sourceArchive.Count -ne 1){throw 'No qualifying examples in wheel or inspectable publisher source archive'}
+              Invoke-WebRequest $sourceArchive[0].url -OutFile examples-source.tar.gz -MaximumRedirection 0 -TimeoutSec 30
+              if((Get-Item examples-source.tar.gz).Length -ne $sourceArchive[0].size -or (Get-FileHash examples-source.tar.gz).Hash -ine $sourceArchive[0].digests.sha256){throw 'Published example source digest mismatch'}
+              & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName examples-source.tar.gz
+              if($LASTEXITCODE -ne 0){throw 'No qualifying offline cases in root wheel and tagged-version publisher tests'}
+              ($sourceArchive[0].url+' SHA-256: '+$sourceArchive[0].digests.sha256)|Set-Content staging/功能样例来源.txt -Encoding utf8
+          } elseif($LASTEXITCODE -ne 0){throw 'Official wheel example inspection failed'}
           $embed='https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
           Invoke-WebRequest $embed -OutFile runtime.zip
           if((Get-FileHash runtime.zip).Hash -ne '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'){throw 'Official CPython runtime digest mismatch'}
