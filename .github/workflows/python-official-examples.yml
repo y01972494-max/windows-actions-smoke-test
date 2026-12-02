@@ -1,4 +1,14 @@
-# retry-failed-run: 46811582805
+# reviewed-offline-tests: v1
+# offline-test: google/sentencepiece ai v0.2.3
+# offline-test: openvinotoolkit/openvino ai 2026.5.0
+# offline-test: imageio/imageio short-video v2.38.2
+# offline-test: nltk/nltk ai v3.10.4
+# offline-test: lutzroeder/netron ai v9.3.8
+# offline-test: jdepoix/youtube-transcript-api short-video v1.2.5
+# offline-test: spotify/voyager ai v2.2.4
+# offline-test: mangiucugna/json_repair ai v0.64.10
+# offline-test: google-deepmind/optax ai v0.2.9
+# offline-test: online-ml/river ai 0.27.0
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -160,6 +170,22 @@ jobs:
           def extract_cases(distribution, category, wheel=None, sdist=None):
               name = re.sub(r"[-_.]+", "-", distribution.lower())
               filename = Path(wheel).name if wheel else ""
+              if category == "ai" and name == "optax" and filename == "optax-0.2.9-py3-none-any.whl":
+                  source = "https://optax.readthedocs.io/en/stable/api/optimizers.html#optax.sgd"
+                  return [
+                      dict(operation="sgd-update", params=[4.0, -2.0], gradient=[2.0, -4.0],
+                           rate=0.25, expected=[3.5, -1.0], source=source),
+                      dict(operation="sgd-update", params=[0.5, 1.0], gradient=[-2.0, 0.5],
+                           rate=0.5, expected=[1.5, 0.75], source=source),
+                  ]
+              if category == "ai" and name == "river" and filename.startswith("river-0.27.0-"):
+                  source = "https://riverml.xyz/0.22.0/api/linear-model/LinearRegression/"
+                  return [
+                      dict(operation="online-linear-fit", training=[[2.0, 3.0]], query=2.0,
+                           rate=0.125, expected=3.0, source=source),
+                      dict(operation="online-linear-fit", training=[[1.0, -4.0], [1.0, -4.0]],
+                           query=2.0, rate=0.25, expected=-6.0, source=source),
+                  ]
               if category == "ai" and name == "json-repair" and filename == "json_repair-0.64.10-py3-none-any.whl":
                   source = "https://github.com/mangiucugna/json_repair/blob/v0.64.10/tests/test_json_repair.py"
                   examples = [('"a": 1}', {"a": 1}), ('{"key":"value"}[1,2,3,True]', [{"key": "value"}, [1, 2, 3, True]])]
@@ -446,6 +472,30 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "sgd-update":
+                          import jax.numpy as jnp
+                          import optax
+                          params = jnp.asarray(case["params"])
+                          optimizer = optax.sgd(case["rate"])
+                          updates, _ = optimizer.update(jnp.asarray(case["gradient"]), optimizer.init(params))
+                          actual = optax.apply_updates(params, updates).tolist()
+                          if not compare(actual, case["expected"]) or actual == case["params"]:
+                              raise ValueError(f"Unexpected parameters after SGD: {actual}")
+                          print(f"SGD parameters {case['params']} and gradient {case['gradient']} => {actual}")
+                          continue
+                      if case.get("operation") == "online-linear-fit":
+                          from river import linear_model, optim
+                          model = linear_model.LinearRegression(optimizer=optim.SGD(case["rate"]), intercept_lr=0.0)
+                          query = {"x": case["query"]}
+                          if model.predict_one(query) != 0.0:
+                              raise ValueError("Expected an untrained linear model to predict zero")
+                          for value, target in case["training"]:
+                              model.learn_one({"x": value}, target)
+                          actual = model.predict_one(query)
+                          if not compare(float(actual), case["expected"]):
+                              raise ValueError(f"Unexpected prediction after online training: {actual}")
+                          print(f"Online training {case['training']} predicts {actual} at x={case['query']}")
+                          continue
                       if case.get("operation") == "repair-model-json":
                           from json_repair import repair_json
                           try:
