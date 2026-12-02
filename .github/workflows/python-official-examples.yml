@@ -15,7 +15,8 @@
 # offline-test: openai/openai-agents-python ai v0.26.2
 # offline-test: haris-musa/excel-mcp-server ai v2.3.8
 # offline-test: huggingface/transformers ai v5.25.1
-# retry-failed-run: 46940261881
+# offline-test: comet-ml/opik ai 2.4.4
+# retry-failed-run: 46946421292
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -89,6 +90,7 @@ jobs:
           import importlib.metadata
           import json
           import math
+          import os
           import re
           import sys
           import tarfile
@@ -206,6 +208,13 @@ jobs:
                            expected=[[2, 5, 7, 8, 3], [0, 0, 0, 0, 0]], source=source),
                       dict(operation="bert-wordpiece", text="中文", pair="WORLD",
                            expected=[[2, 9, 10, 3, 6, 3], [0, 0, 0, 0, 1, 1]], source=source),
+                  ]
+              if category == "ai" and name == "opik" and filename == "opik-2.4.4-py3-none-any.whl":
+                  source = ("https://github.com/comet-ml/opik/blob/2.4.4/sdks/python/src/opik/evaluation/"
+                            "metrics/heuristics/levenshtein_ratio.py")
+                  return [
+                      dict(operation="opik-text-similarity", output="STRASSE", reference="Straße", expected=1.0, source=source),
+                      dict(operation="opik-text-similarity", output="库存正常", reference="库存异常", expected=0.75, source=source),
                   ]
               if category == "ai" and name == "langextract" and filename == "langextract-1.7.2-py3-none-any.whl":
                   source = "https://github.com/google/langextract/blob/v1.7.2/langextract/resolver.py"
@@ -576,6 +585,17 @@ jobs:
                               raise ValueError(f"Unexpected WordPiece IDs or segment IDs: {actual}")
                           print(f"BERT WordPiece {case['text']!r}, {case['pair']!r} => {actual}")
                           continue
+                      if case.get("operation") == "opik-text-similarity":
+                          os.environ["OPIK_ANALYTICS_ENABLE"] = "false"
+                          os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+                          from opik.evaluation.metrics import LevenshteinRatio
+          
+                          metric = LevenshteinRatio(case_sensitive=False, track=False)
+                          actual = metric.score(case["output"], case["reference"]).value
+                          if not compare(actual, case["expected"]):
+                              raise ValueError(f"Unexpected Opik text similarity: {actual}")
+                          print(f"Opik text similarity {case['output']!r}, {case['reference']!r} => {actual}")
+                          continue
                       if case.get("operation") == "adaptive-sampling":
                           from adaptive import Learner1D
                           learner = Learner1D(lambda value: value * value, bounds=tuple(case["bounds"]))
@@ -873,8 +893,11 @@ jobs:
                   'loky/3.7.0'=@('f8088c01e58a5bce4389dfc8d9affbe2480bef03863e0bc0d1aa08674e8a2974','Source','https://github.com/joblib/loky','loky-3.7.0.dist-info/licenses/LICENSE.txt','D63971ACD39EF84F319E37289B958A0FF7BE5BF628E2E07BD51A14DECE230649','BSD-3-Clause')
                   'ml_collections/1.1.0'=@('23b6fa4772aac1ae745a96044b925a5746145a70734f087eaca6626e92c05cbc','repository','https://github.com/google/ml_collections','ml_collections-1.1.0.dist-info/licenses/LICENSE','58D1E17FFE5109A7AE296CAAFCADFDBE6A7D176F0BC4AB01E12A689B0499D8BD','Apache-2.0')
                   'olefile/0.47'=@('543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f','Download','https://github.com/decalage2/olefile/tarball/master','olefile-0.47.dist-info/LICENSE.txt','CF1498D5B834B3758A89D06D224A1502C54A28B3A852F46130B761DEAA4890D1','BSD-2-Clause AND HPND')
+                  'opik/2.4.4'=@('30b5b2149968cea103d2bfccf23394bb3ba4e17e82798c787c32a4f433d2c9ac','Repository','https://github.com/comet-ml/opik','opik-2.4.4.dist-info/licenses/LICENSE','761FA0A9D95F603C6B243ACDC785265D82DF2E363D84BD6131F2732E46F5FE56','Apache-2.0')
                   'protobuf/7.36.2'=@('bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e','Homepage','https://developers.google.com/protocol-buffers/','protobuf-7.36.2.dist-info/LICENSE','6E5E117324AFD944DCF67F36CF329843BC1A92229A8CD9BB573D7A83130FEA7D','BSD-3-Clause')
                   'pyasn1_modules/0.4.2'=@('29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a','Source','https://github.com/pyasn1/pyasn1-modules','pyasn1_modules-0.4.2.dist-info/licenses/LICENSE.txt','2AAD5FC00F705C4A1ADDB83EED10A6A75D286A3779F0CF8519D87E62BC4735FD','BSD-2-Clause')
+                  'safetensors/0.8.0'=@('096ec1a98435df7beb08853bb5aa9081a84f23d0adc67ed1a0a10550f608373f','Source','https://github.com/huggingface/safetensors','safetensors-0.8.0.dist-info/licenses/LICENSE','1EB85FC97224598DAD1852B5D6483BBCF0AA8608790DCC657A5A2A761AE9C8C6','Apache-2.0')
+                  'shellingham/1.5.4'=@('7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686','Homepage','https://github.com/sarugaku/shellingham','shellingham-1.5.4.dist-info/LICENSE','F388FD38CAD13112C1DC0F669BBE80E7F84541EDBAFB72F3030D2CA7642C3C9D','ISC')
                   'transformers/5.25.1'=@('9fa2d4745d7adc0162afcd0a9b520dd8eed3b1e354c44e820c637abc1c0d821c','Homepage','https://github.com/huggingface/transformers','transformers-5.25.1.dist-info/licenses/LICENSE','77FD4710DEF9EC3C0F6225800E0235F15A425ABD4A8B03559127FCD782612049','Apache-2.0')
               }
               $reviewedNotice=$taggedNotices[$key]
@@ -887,6 +910,49 @@ jobs:
                       if((Get-FileHash -LiteralPath $fullLicense).Hash -cne 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'){throw 'Unexpected Apache license text'}
                   }
                   $claims=$reviewedNotice[5]
+              }
+              if($key -ceq 'tokenizers/0.23.3' -and $hash -ceq '1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3' -and $meta.info.project_urls.Source -ceq 'https://github.com/huggingface/tokenizers'){
+                  # The Windows wheel has no notices. Keep the tagged source and the
+                  # native dependencies from the publisher's Cargo.lock with the ZIP.
+                  $sourceDir=(New-Item -ItemType Directory -Force staging/依赖源码/tokenizers-0.23.3).FullName
+                  $noticeDir=(New-Item -ItemType Directory -Force staging/runtime/libs/tokenizers-0.23.3.dist-info/licenses).FullName
+                  $sourceURL='https://files.pythonhosted.org/packages/e0/7c/2cabb2174e772636683008f2c5621949b645da7d303c596589e84516a184/tokenizers-0.23.3.tar.gz'
+                  $sourceHash='cded33237c77caeef62944d32aa9a7ef42bdce2b3497e18d137e072a8c4be438'
+                  if(@($meta.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.url -ceq $sourceURL -and $_.digests.sha256 -ceq $sourceHash}).Count -ne 1){throw 'Unexpected Tokenizers source distribution'}
+                  $sources=@(
+                      @{name='tokenizers-0.23.3.tar.gz';url=$sourceURL;sha=$sourceHash;notices=@{
+                          'tokenizers-0.23.3/tokenizers/LICENSE'=@('LICENSE-tokenizers.txt','C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4')
+                      }},
+                      @{name='onig_sys-69.9.3.crate';url='https://static.crates.io/crates/onig_sys/onig_sys-69.9.3.crate';sha='1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7';notices=@{
+                          'onig_sys-69.9.3/LICENSE.md'=@('LICENSE-rust-onig.md','71F321038B088358004BEE991635AC09E4C703BEC467D3C30C06992C0595F189')
+                          'onig_sys-69.9.3/oniguruma/COPYING'=@('LICENSE-oniguruma.txt','70BA5469EA0BAB6E18A32D7009068F996503168D27BE57747E08DA34337FF26F')
+                      }},
+                      @{name='esaxx-rs-0.1.10.crate';url='https://static.crates.io/crates/esaxx-rs/esaxx-rs-0.1.10.crate';sha='d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6';notices=@{
+                          'esaxx-rs-0.1.10/LICENSE'=@('LICENSE-esaxx-rs.txt','C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4')
+                      }}
+                  )
+                  foreach($source in $sources){
+                      $local=Join-Path $sourceDir $source.name
+                      Invoke-WebRequest $source.url -OutFile $local -MaximumRedirection 0 -TimeoutSec 60
+                      if((Get-FileHash -LiteralPath $local).Hash -ine $source.sha){throw "Unexpected Tokenizers dependency source digest: $($source.name)"}
+                      $stream=[IO.File]::OpenRead($local)
+                      $gzip=[IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionMode]::Decompress)
+                      $reader=[System.Formats.Tar.TarReader]::new($gzip)
+                      try{
+                          while($member=$reader.GetNextEntry()){
+                              if(!$source.notices.ContainsKey($member.Name)){continue}
+                              $notice=$source.notices[$member.Name]
+                              $file=Join-Path $noticeDir $notice[0]
+                              $out=[IO.File]::Create($file)
+                              try{$member.DataStream.CopyTo($out)}finally{$out.Dispose()}
+                              if((Get-FileHash -LiteralPath $file).Hash -cne $notice[1]){throw "Unexpected Tokenizers dependency notice: $($member.Name)"}
+                              $source.notices.Remove($member.Name)
+                          }
+                      }finally{$reader.Dispose();$gzip.Dispose();$stream.Dispose()}
+                      if($source.notices.Count){throw "Missing Tokenizers dependency notices: $($source.name)"}
+                      "$($source.name)  SHA-256: $($source.sha)  $($source.url)"|Add-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
+                  }
+                  $claims='Apache-2.0 AND MIT AND BSD-2-Clause'
               }
               if(!$claims -and $key -ceq 'pywin32/312' -and $hash -ceq 'b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/mhammond/pywin32'){
                   # The official wheel has multiple licenses. Keep its notices and supply
@@ -1112,6 +1178,9 @@ jobs:
           }
           if(Test-Path -LiteralPath staging/修复JSON.cmd){
               '在解压目录执行「修复JSON.cmd input.json」，使用上游原版命令行修复模型输出的 JSON。用「修复JSON.cmd --help」查看文件输入输出选项。' | Add-Content staging/使用说明.txt -Encoding utf8
+          }
+          if($upstream -ceq 'huggingface/transformers' -and $tag -ceq 'v5.25.1'){
+              '随包提供 Transformers Python 库和 BERT WordPiece 中文、英文分词示例。启动示例无须模型权重、联网或登录。模型推理需要自行配置模型权重与后端。' | Add-Content staging/使用说明.txt -Encoding utf8
           }
           $package="$env:DISTRIBUTION-$tag-windows-x64.zip"
           [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
