@@ -1,0 +1,169 @@
+name: OpenAI Node SDK Windows delivery verification
+run-name: openai/openai-node @ ${{ inputs.release_tag }} [ai]
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Reviewed official release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - name: Package the publisher's SDK and Node runtime
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          if($env:RELEASE_TAG -cne 'v7.68.0'){throw 'No reviewed Windows bundle for this OpenAI SDK release'}
+          $dist='https://registry.npmjs.org/openai/-/openai-7.68.0.tgz'
+          $sdkSHA='16ABF2180F5FF149EC2C4FBA9B72309E5843D15BC14FCAA2C6449FAE0FCCE856'
+          $meta=Invoke-RestMethod 'https://registry.npmjs.org/openai/7.68.0' -TimeoutSec 15
+          $peers=@($meta.peerDependencies.psobject.Properties | Where-Object { $meta.peerDependenciesMeta.($_.Name).optional -ne $true })
+          if($meta.name -cne 'openai' -or $meta.version -cne '7.68.0' -or $meta.repository.url -cne 'git+https://github.com/openai/openai-node.git' -or $meta.license -cne 'Apache-2.0' -or $meta.dist.tarball -cne $dist -or $meta.gitHead -cne '7381984531fa48d323e318b04360ead904f1d1d0' -or $meta.dependencies -or $peers.Count){throw 'Unexpected SDK identity or runtime requirements'}
+          $null=New-Item -ItemType Directory -Path staging,delivery,upstream,staging/runtime,staging/node_modules
+          Invoke-WebRequest $dist -OutFile upstream/openai.tgz -TimeoutSec 45 -MaximumRedirection 0
+          if((Get-FileHash -LiteralPath upstream/openai.tgz).Hash -cne $sdkSHA){throw 'OpenAI SDK archive digest mismatch'}
+          & tar.exe -xzf upstream/openai.tgz -C upstream
+          Move-Item -LiteralPath upstream/package -Destination staging/node_modules/openai
+          $nodeURL='https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip'
+          $nodeSHA='158F7685B44DE51F6C0DF1D153526CBCD3E1BC739A8DFC607721CEF75DE9E541'
+          Invoke-WebRequest $nodeURL -OutFile upstream/node.zip -TimeoutSec 90 -MaximumRedirection 0
+          if((Get-FileHash -LiteralPath upstream/node.zip).Hash -cne $nodeSHA){throw 'Official Node runtime digest mismatch'}
+          Expand-Archive -LiteralPath upstream/node.zip -DestinationPath upstream/node
+          $root='upstream/node/node-v24.21.0-win-x64'
+          Copy-Item -LiteralPath (Join-Path $root 'node.exe'),(Join-Path $root 'LICENSE') -Destination staging/runtime
+          $license='staging/node_modules/openai/LICENSE'
+          if((Get-FileHash -LiteralPath $license).Hash -cne '636EB7D79DA9BB6D515A4B3FD417AA26679EB3CF16396DDAB4BC55FA74E616E4'){throw 'Tagged publisher license mismatch'}
+          Copy-Item -LiteralPath $license -Destination staging/LICENSE-upstream.txt
+          @'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const http = require('node:http');
+          const fs = require('node:fs');
+          const OpenAI = require('openai');
+          async function main() {
+            const expectedText = '春季库存共 17 件';
+            const expectedVector = [0.25, -0.5, 0.125];
+            const checked = [];
+            let failure;
+            let display;
+            const server = http.createServer(async (request, response) => {
+              try {
+                if (request.method === 'GET' && request.url === '/' && display) {
+                  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(display);
+                  return;
+                }
+                assert.equal(request.method, 'POST');
+                assert.equal(request.headers.authorization, 'Bearer local-offline-demo');
+                const chunks = [];
+                for await (const chunk of request) chunks.push(chunk);
+                const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                let result;
+                if (request.url === '/v1/responses') {
+                  assert.equal(payload.model, 'warehouse-test-model');
+                  assert.equal(payload.input, '请总结春季库存');
+                  result = { id:'resp_local', object:'response', status:'completed', created_at:1, model:payload.model,
+                    output:[{id:'msg_local',type:'message',role:'assistant',status:'completed',
+                      content:[{type:'output_text',text:expectedText,annotations:[]}]}] };
+                } else {
+                  assert.equal(request.url, '/v1/embeddings');
+                  assert.equal(payload.model, 'warehouse-test-embedding');
+                  assert.equal(payload.input, '示例商品清单');
+                  assert.equal(payload.encoding_format, 'float');
+                  result = { object:'list', model:payload.model, usage:{prompt_tokens:3,total_tokens:3},
+                    data:[{object:'embedding',index:0,embedding:expectedVector}] };
+                }
+                checked.push(request.url);
+                response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+              } catch (error) {
+                failure = error;
+                response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message:error.message } }));
+              }
+            });
+            await new Promise((resolve, reject) => {
+              server.once('error', reject);
+              server.listen(0, '127.0.0.1', resolve);
+            });
+            try {
+              const url = 'http://127.0.0.1:' + server.address().port + '/';
+              const sdk = new OpenAI({apiKey:'local-offline-demo',baseURL:url+'v1',timeout:5000,maxRetries:0});
+              const response = await sdk.responses.create({model:'warehouse-test-model',input:'请总结春季库存'});
+              assert.equal(response.output_text, expectedText);
+              const embeddings = await sdk.embeddings.create({
+                model:'warehouse-test-embedding',input:'示例商品清单',encoding_format:'float'
+              });
+              assert.deepEqual(embeddings.data[0].embedding, expectedVector);
+              assert.deepEqual(checked, ['/v1/responses','/v1/embeddings']);
+              const results = { outputText:response.output_text, vector:embeddings.data[0].embedding, requests:checked };
+              console.log(JSON.stringify(results));
+              display = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenAI SDK 离线样例</title>' +
+                '<style>body{font:22px system-ui,"Microsoft YaHei",sans-serif;margin:80px;color:#1b2440}' +
+                'li{padding:12px}code{background:#e9eef7;padding:6px}</style><h1>OpenAI Node SDK 离线接口验证</h1>' +
+                '<p>本机模拟服务核对了 SDK 实际发送的两种请求。</p><ul><li>Responses 文本 <code>' + results.outputText +
+                '</code></li><li>Embeddings 向量 <code>' + JSON.stringify(results.vector) + '</code></li></ul></html>';
+              const [option, marker] = process.argv.slice(2);
+              if (option === '--ready-file' && marker) {
+                fs.writeFileSync(marker, JSON.stringify({ url, results }), { flag:'wx' });
+                return;
+              }
+              server.close();
+            } catch (error) {
+              server.close();
+              throw failure ?? error;
+            }
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1; });
+          '@ | Set-Content -LiteralPath staging/responses-demo.cjs -Encoding utf8
+          @('@echo off','cd /d "%~dp0"','runtime\node.exe responses-demo.cjs %*')|Set-Content -LiteralPath staging/Run-demo.cmd -Encoding ascii
+          @('OpenAI Node SDK v7.68.0，含 Windows x64 Node。','完整解压，双击 Run-demo.cmd，查看本机模拟接口结果。',
+            'responses-demo.cjs 可查看和修改。示例使用虚构密钥，演示 Responses 和 Embeddings 两类请求。实际调用和模型推理需另行配置账号及服务。',
+            '官方发行 https://github.com/openai/openai-node/releases/tag/v7.68.0', "SDK 包 $dist SHA-256 $sdkSHA", "Node 运行时 $nodeURL SHA-256 $nodeSHA")|Set-Content -LiteralPath staging/使用说明.txt -Encoding utf8
+          $package='openai-node-v7.68.0-windows-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
+          "WAREHOUSE_PACKAGE=$package" >> $env:GITHUB_ENV
+
+      - name: Verify Responses and Embeddings from the final ZIP in a Chinese directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=$env:WAREHOUSE_PACKAGE
+          $destination=Join-Path $env:RUNNER_TEMP 'OpenAI SDK 中文验收目录'
+          $coverPath=Join-Path (Resolve-Path -LiteralPath delivery).Path 'cover.png'
+          Expand-Archive -LiteralPath "delivery/$package" -DestinationPath $destination
+          $ready=Join-Path $env:RUNNER_TEMP ('openai-'+[guid]::NewGuid()+'.json')
+          $node=Start-Process $env:ComSpec -WorkingDirectory $destination -ArgumentList ('/d /c call "Run-demo.cmd" --ready-file "'+$ready+'"') -PassThru
+          try {
+              $until=[DateTimeOffset]::UtcNow.AddSeconds(35)
+              while(!(Test-Path -LiteralPath $ready) -and !$node.HasExited -and [DateTimeOffset]::UtcNow -lt $until){Start-Sleep -Milliseconds 300}
+              if(!(Test-Path -LiteralPath $ready)){throw 'Final ZIP sample did not start or did not complete the SDK request checks'}
+              $state=Get-Content -Raw -LiteralPath $ready|ConvertFrom-Json
+              if($state.url -cnotmatch '^http://127\.0\.0\.1:[0-9]+/$' -or $state.results.outputText -cne '春季库存共 17 件' -or ($state.results.vector -join ',') -cne '0.25,-0.5,0.125' -or ($state.results.requests -join ' ') -cne '/v1/responses /v1/embeddings'){throw 'Unexpected SDK request or result'}
+              $page=(Invoke-WebRequest $state.url -TimeoutSec 10).Content
+              foreach($expected in '春季库存共 17 件','[0.25,-0.5,0.125]'){if(!$page.Contains($expected)){throw 'Rendered SDK evidence missing'}}
+              $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+              $profile=Join-Path $env:RUNNER_TEMP ('openai-edge-'+[guid]::NewGuid())
+              $browser=Start-Process $edge -ArgumentList @('--headless=new','--disable-gpu','--hide-scrollbars','--window-size=1140,740',('--user-data-dir="'+$profile+'"'),('--screenshot="'+$coverPath+'"'),$state.url) -PassThru
+              try {if(!$browser.WaitForExit(30000) -or $browser.ExitCode -ne 0){throw 'SDK evidence capture failed'}}
+              finally{if(!$browser.HasExited){$browser.Kill()}}
+              if(!(Test-Path -LiteralPath $coverPath) -or (Get-Item -LiteralPath $coverPath).Length -lt 8000){throw 'Missing SDK evidence screenshot'}
+          } finally {if(!$node.HasExited){$node.Kill($true)}}
+          $sha=(Get-FileHash -LiteralPath "delivery/$package").Hash.ToLowerInvariant()
+          "$sha  $package"|Set-Content -LiteralPath delivery/SHA256SUMS.txt -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: packaged Node runtime started the official OpenAI SDK sample';
+            core='Pass: actual SDK requests returned verified Chinese Responses output and embedding vector from the loopback fixture';
+            chinese='Pass: final ZIP ran from a Chinese directory and preserved Chinese request and response text';category='ai';upstream='openai/openai-node';version='v7.68.0'}|
+            ConvertTo-Json|Set-Content -LiteralPath delivery/cloud-tests.json -Encoding utf8
+
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
