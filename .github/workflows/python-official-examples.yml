@@ -1,5 +1,4 @@
-# retry-failed-run: 46808368795
-# retry-failed-run: 46800039274
+# retry-failed-run: 46811582805
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -159,6 +158,18 @@ jobs:
           
           
           def extract_cases(distribution, category, wheel=None, sdist=None):
+              name = re.sub(r"[-_.]+", "-", distribution.lower())
+              filename = Path(wheel).name if wheel else ""
+              if category == "ai" and name == "json-repair" and filename == "json_repair-0.64.10-py3-none-any.whl":
+                  source = "https://github.com/mangiucugna/json_repair/blob/v0.64.10/tests/test_json_repair.py"
+                  examples = [('"a": 1}', {"a": 1}), ('{"key":"value"}[1,2,3,True]', [{"key": "value"}, [1, 2, 3, True]])]
+                  return [dict(operation="repair-model-json", text=text, expected=expected, source=source)
+                          for text, expected in examples]
+              if category == "ai" and name == "voyager" and filename == "voyager-2.2.4-cp312-abi3-win_amd64.whl":
+                  source = "https://github.com/spotify/voyager/blob/v2.2.4/python/tests/test_index_creation.py"
+                  vectors = [[0, 0], [3, 0], [0, 4]]
+                  return [dict(operation="vector-search", vectors=vectors, query=query, expected=result, source=source)
+                          for query, result in [([2, 0], [[1, 0], [1.0, 4.0]]), ([0, 3], [[2, 0], [1.0, 9.0]])]]
               if (distribution.lower() == "youtube-transcript-api" and category == "short-video" and wheel
                       and Path(wheel).name == "youtube_transcript_api-1.2.5-py3-none-any.whl"):
                   source = ("https://github.com/jdepoix/youtube-transcript-api/blob/v1.2.5/"
@@ -435,6 +446,27 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "repair-model-json":
+                          from json_repair import repair_json
+                          try:
+                              json.loads(case["text"])
+                          except json.JSONDecodeError:
+                              pass
+                          else:
+                              raise ValueError("The repair fixture must contain malformed JSON")
+                          repaired = json.loads(repair_json(case["text"]))
+                          if not compare(repaired, case["expected"]):
+                              raise ValueError(f"Unexpected repaired JSON: {repaired!r}")
+                          print(f"{case['text']} => {json.dumps(repaired, ensure_ascii=False)}")
+                          continue
+                      if case.get("operation") == "vector-search":
+                          import runpy
+                          nearest = runpy.run_path(str(ROOT / "vector_search.py"))["nearest"]
+                          actual = nearest(case["vectors"], case["query"], len(case["expected"][0]))
+                          if not compare(actual, case["expected"]):
+                              raise ValueError(f"Incorrect vector matches or squared distances: {actual}")
+                          print(f"Vector {case['query']} => labels and squared distances {actual}")
+                          continue
                       if case.get("operation") == "format-captions":
                           from youtube_transcript_api.formatters import (
                               FetchedTranscript, FetchedTranscriptSnippet, SRTFormatter, WebVTTFormatter)
@@ -567,7 +599,9 @@ jobs:
           Expand-Archive runtime.zip -DestinationPath staging/runtime
           if(!(Test-Path staging/runtime/LICENSE.txt)){throw 'CPython license missing'}
           Add-Content staging/runtime/python312._pth 'libs' -Encoding ascii
-          & python -m pip --isolated install --only-binary=:all: --no-compile --disable-pip-version-check --index-url https://pypi.org/simple --target staging/runtime/libs --report resolved.json "${dist}==$version"
+          $runtimeExtras=@()
+          if($upstream -ceq 'spotify/voyager' -and $tag -ceq 'v2.2.4'){$runtimeExtras=@('numpy==2.5.5')}
+          & python -m pip --isolated install --only-binary=:all: --no-compile --disable-pip-version-check --index-url https://pypi.org/simple --target staging/runtime/libs --report resolved.json "${dist}==$version" @runtimeExtras
           if($LASTEXITCODE -ne 0){throw 'Failed to assemble binary-only dependency set'}
           $licenseReview=[Collections.Generic.List[string]]::new()
           $lock=foreach($dep in ((Get-Content -Raw resolved.json|ConvertFrom-Json).install)){
@@ -595,6 +629,7 @@ jobs:
                   'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
               }
               $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
+              if(!$claims -and $key -ceq 'voyager/2.2.4' -and $upstream -ceq 'spotify/voyager' -and $hash -ceq '41a08c4c82f258a320f9e841811b20b3789f8d20a105ebbccce0a18bdf97b9ed' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/spotify/voyager' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Apache Software License'){$claims='Apache-2.0'}
               if(!$claims -and $key -ceq 'nltk/3.10.4' -and $hash -ceq '769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51' -and $meta.info.project_urls.'Source Code' -ceq 'https://github.com/nltk/nltk' -and $meta.info.license -ceq 'Apache License, Version 2.0' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Apache Software License'){
                   $notice='staging/runtime/libs/nltk-3.10.4.dist-info/licenses/LICENSE.txt'
                   if((Get-FileHash -LiteralPath $notice).Hash -ceq 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'){$claims='Apache-2.0'}
@@ -643,6 +678,27 @@ jobs:
           if($license.encoding -ne 'base64' -or !$license.content){throw 'Tagged source license not found'}
           $licenseBytes=[Convert]::FromBase64String($license.content)
           [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'LICENSE-upstream.txt'),$licenseBytes)
+          if($upstream -ceq 'spotify/voyager' -and $tag -ceq 'v2.2.4' -and $dist -ceq 'voyager'){
+              if($rootDigest -cne '41a08c4c82f258a320f9e841811b20b3789f8d20a105ebbccce0a18bdf97b9ed' -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne '00C0753C7AC0EA7225A45439718550FD167BD8007DBDB8A71BCDFCD9946C86D9'){throw 'Unexpected Voyager wheel or upstream license'}
+              $noticeDir='staging/runtime/libs/voyager-2.2.4.dist-info'
+              [IO.File]::WriteAllBytes((Join-Path $noticeDir 'LICENSE-upstream.txt'),$licenseBytes)
+              $notices=@(
+                  @('hnswlib.h','https://raw.githubusercontent.com/spotify/voyager/v2.2.4/cpp/src/hnswlib.h','3C3720205963B59656D47DB1F99CCC729B85880E0C955F57DC4B11BAAB20FCFF'),
+                  @('LICENSE-nanobind.txt','https://raw.githubusercontent.com/wjakob/nanobind/68480a9e6883bb1bf65e1925423321e2a89d07f9/LICENSE','F305091A4E57805870B217A28EA4B1F16610EECE8457D2370F822A9696B75836'),
+                  @('LICENSE-robin-map.txt','https://raw.githubusercontent.com/Tessil/robin-map/4ec1bf19c6a96125ea22062f38c2cf5b958e448e/LICENSE','11F2C685BA565A31AEF1219F63A7A8845602C97BFF70016B9E3278DFE51A2EC5')
+              )
+              foreach($item in $notices){
+                  $dest=Join-Path $noticeDir $item[0]
+                  Invoke-WebRequest $item[1] -OutFile $dest
+                  if((Get-FileHash $dest).Hash -cne $item[2]){throw 'Unexpected Voyager dependency attribution'}
+              }
+              [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'vector_search.py'),[Convert]::FromBase64String('IiIiU2VhcmNoIHVzZXItc3VwcGxpZWQgdmVjdG9ycyB3aXRoIHRoZSBwYWNrYWdlZCBWb3lhZ2VyIGluZGV4LiIiIgppbXBvcnQganNvbgppbXBvcnQgc3lzCmZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aAoKaW1wb3J0IG51bXB5IGFzIG5wCmZyb20gdm95YWdlciBpbXBvcnQgSW5kZXgsIFNwYWNlCgoKZGVmIG5lYXJlc3QodmVjdG9ycywgcXVlcnksIGspOgogICAgbWF0cml4ID0gbnAuYXNhcnJheSh2ZWN0b3JzLCBkdHlwZT1ucC5mbG9hdDMyKQogICAgcXVlcnkgPSBucC5hc2FycmF5KHF1ZXJ5LCBkdHlwZT1ucC5mbG9hdDMyKQogICAgaWYgbWF0cml4Lm5kaW0gIT0gMiBvciBub3QgbWF0cml4LnNpemUgb3IgcXVlcnkuc2hhcGUgIT0gKG1hdHJpeC5zaGFwZVsxXSwpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoIkV4cGVjdGVkIGEgcmVjdGFuZ3VsYXIgbWF0cml4IGFuZCBhIHF1ZXJ5IG9mIHRoZSBzYW1lIGRpbWVuc2lvbiIpCiAgICBpZiB0eXBlKGspIGlzIG5vdCBpbnQgb3Igbm90IDEgPD0gayA8PSBsZW4obWF0cml4KToKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJrIG11c3QgYmUgYmV0d2VlbiAxIGFuZCB0aGUgbnVtYmVyIG9mIHZlY3RvcnMiKQogICAgaWYgbm90IG5wLmlzZmluaXRlKG1hdHJpeCkuYWxsKCkgb3Igbm90IG5wLmlzZmluaXRlKHF1ZXJ5KS5hbGwoKToKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJWZWN0b3IgY29vcmRpbmF0ZXMgbXVzdCBiZSBmaW5pdGUiKQogICAgaW5kZXggPSBJbmRleChzcGFjZT1TcGFjZS5FdWNsaWRlYW4sIG51bV9kaW1lbnNpb25zPW1hdHJpeC5zaGFwZVsxXSkKICAgIGluZGV4LmFkZF9pdGVtcyhtYXRyaXgpCiAgICBsYWJlbHMsIGRpc3RhbmNlcyA9IGluZGV4LnF1ZXJ5KHF1ZXJ5LCBrPWspCiAgICByZXR1cm4gW2xhYmVscy50b2xpc3QoKSwgZGlzdGFuY2VzLnRvbGlzdCgpXQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBpZiBsZW4oc3lzLmFyZ3YpICE9IDI6CiAgICAgICAgcmFpc2UgU3lzdGVtRXhpdCgiVXNhZ2U6IHZlY3Rvcl9zZWFyY2gucHkgaW5wdXQuanNvbiIpCiAgICByZXF1ZXN0ID0ganNvbi5sb2FkcyhQYXRoKHN5cy5hcmd2WzFdKS5yZWFkX3RleHQoZW5jb2Rpbmc9InV0Zi04LXNpZyIpKQogICAgbGFiZWxzLCBkaXN0YW5jZXMgPSBuZWFyZXN0KHJlcXVlc3RbInZlY3RvcnMiXSwgcmVxdWVzdFsicXVlcnkiXSwgcmVxdWVzdC5nZXQoImsiLCAxKSkKICAgIHByaW50KGpzb24uZHVtcHMoeyJsYWJlbHMiOiBsYWJlbHMsICJzcXVhcmVkX2Rpc3RhbmNlcyI6IGRpc3RhbmNlc30pKQo='))
+              @('@echo off','"%~dp0runtime\python.exe" "%~dp0vector_search.py" %*') | Set-Content staging/向量检索.cmd -Encoding ascii
+              '{"vectors":[[0,0],[3,0],[0,4]],"query":[2,0],"k":2}' | Set-Content staging/向量输入样例.json -Encoding utf8
+          }
+          if($upstream -ceq 'mangiucugna/json_repair' -and $tag -ceq 'v0.64.10'){
+              @('@echo off','"%~dp0runtime\python.exe" -m json_repair %*') | Set-Content staging/修复JSON.cmd -Encoding ascii
+          }
           if($upstream -ceq 'lutzroeder/netron' -and $dist -ceq 'netron' -and $tag -ceq 'v9.3.8'){
               if($rootDigest -cne 'e180b89ea3d43d0df7410a0530a1222e578dbf21389e75f92b4b47f822f7985e' -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne '535CB2C7C8990F967C106E3035E4DF8D3E070144AF1163B86C8BB58B65FE5E88'){throw 'Unexpected Netron release or license'}
               $noticeDir='staging/runtime/libs/netron-9.3.8.dist-info'
@@ -716,6 +772,12 @@ jobs:
           if(@(Get-ChildItem staging/runtime/libs -File -Recurse|Where-Object {$_.Name -imatch '\.(?:safetensors|pt|pth\.tar|onnx|ckpt|h5|tflite|gguf|weights)$'}).Count){throw 'Bundled model weights require individual license review'}
           if(Test-Path -LiteralPath staging/model-viewer.py){
               '双击「打开模型.cmd」，使用系统浏览器打开自己的模型，也可以把模型文件拖到此启动器。models 目录附两个 ONNX 计算图。自动验证样例使用 Windows 的 Microsoft Edge，在本机浏览器中读取图并核对算子。' | Add-Content -LiteralPath staging/使用说明.txt -Encoding utf8
+          }
+          if(Test-Path -LiteralPath staging/向量检索.cmd){
+              '在解压目录执行「向量检索.cmd 向量输入样例.json」。将样例中的 vectors 和 query 换成自己的向量，k 指定返回数量。输出按接近程度排序的行号（从 0 开始）和欧氏距离平方。' | Add-Content staging/使用说明.txt -Encoding utf8
+          }
+          if(Test-Path -LiteralPath staging/修复JSON.cmd){
+              '在解压目录执行「修复JSON.cmd input.json」，使用上游原版命令行修复模型输出的 JSON。用「修复JSON.cmd --help」查看文件输入输出选项。' | Add-Content staging/使用说明.txt -Encoding utf8
           }
           $package="$env:DISTRIBUTION-$tag-windows-x64.zip"
           [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
