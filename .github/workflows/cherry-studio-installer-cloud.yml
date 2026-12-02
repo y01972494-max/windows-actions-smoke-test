@@ -54,9 +54,13 @@ jobs:
           $processPath=(Resolve-Path -LiteralPath controller/scripts/e2e/regression/process.ts).Path
           $processSource=[IO.File]::ReadAllText($processPath)
           $cim='`(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").'
-          if([regex]::Matches($processSource,[regex]::Escape($cim)).Count -ne 2){throw 'Unexpected upstream process identity reader'}
-          $utf8Cim='`[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); '+$cim.Substring(1)
-          [IO.File]::WriteAllText($processPath,$processSource.Replace($cim,$utf8Cim),[Text.UTF8Encoding]::new($false))
+          foreach($field in 'CommandLine','ExecutablePath'){
+              $query=$cim+$field
+              if([regex]::Matches($processSource,[regex]::Escape($query)).Count -ne 1){throw "Unexpected upstream process identity reader: $field"}
+              $utf8Query='`[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); '+$query.Substring(1)
+              $processSource=$processSource.Replace($query,$utf8Query)
+          }
+          [IO.File]::WriteAllText($processPath,$processSource,[Text.UTF8Encoding]::new($false))
           & git -C controller init --quiet
           "WAREHOUSE_PACKAGE=$archive" >> $env:GITHUB_ENV
           "WAREHOUSE_INSTALLER=$asset" >> $env:GITHUB_ENV
