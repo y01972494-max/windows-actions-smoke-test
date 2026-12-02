@@ -14,7 +14,7 @@
 # offline-test: python-adaptive/adaptive ai v1.5.5
 # offline-test: openai/openai-agents-python ai v0.26.2
 # offline-test: haris-musa/excel-mcp-server ai v2.3.8
-# retry-failed-run: 46811456714
+# retry-failed-run: 46934442598
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -847,6 +847,7 @@ jobs:
                   'async-timeout/5.0.1'=@('39e3809566ff85354557ec2398b55e096c8364bacac9405a7a1fa429e77fe76c','Homepage','https://github.com/aio-libs/async-timeout','async_timeout-5.0.1.dist-info/LICENSE','E18D7BB8F513E2C46BB585C94B585BD30720DD3CCB21DDB0786F72D16658F92C','Apache-2.0')
                   'distro/1.9.0'=@('7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2','Homepage','https://github.com/python-distro/distro','distro-1.9.0.dist-info/LICENSE','CB5E8E7E5F4A3988E1063C142C60DC2DF75605F4C46515E776E3ACA6DF976E14','Apache-2.0')
                   'ml_collections/1.1.0'=@('23b6fa4772aac1ae745a96044b925a5746145a70734f087eaca6626e92c05cbc','repository','https://github.com/google/ml_collections','ml_collections-1.1.0.dist-info/licenses/LICENSE','58D1E17FFE5109A7AE296CAAFCADFDBE6A7D176F0BC4AB01E12A689B0499D8BD','Apache-2.0')
+                  'olefile/0.47'=@('543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f','Download','https://github.com/decalage2/olefile/tarball/master','olefile-0.47.dist-info/LICENSE.txt','CF1498D5B834B3758A89D06D224A1502C54A28B3A852F46130B761DEAA4890D1','BSD-2-Clause AND HPND')
                   'protobuf/7.36.2'=@('bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e','Homepage','https://developers.google.com/protocol-buffers/','protobuf-7.36.2.dist-info/LICENSE','6E5E117324AFD944DCF67F36CF329843BC1A92229A8CD9BB573D7A83130FEA7D','BSD-3-Clause')
                   'pyasn1_modules/0.4.2'=@('29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a','Source','https://github.com/pyasn1/pyasn1-modules','pyasn1_modules-0.4.2.dist-info/licenses/LICENSE.txt','2AAD5FC00F705C4A1ADDB83EED10A6A75D286A3779F0CF8519D87E62BC4735FD','BSD-2-Clause')
               }
