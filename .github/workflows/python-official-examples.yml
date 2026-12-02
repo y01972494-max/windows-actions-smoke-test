@@ -1,3 +1,4 @@
+# retry-failed-run: 46765990599
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -130,6 +131,12 @@ jobs:
           
           
           def extract_cases(distribution, category, wheel=None):
+              if distribution.lower() == "openvino" and category == "ai":
+                  source = "https://github.com/openvinotoolkit/openvino/blob/2026.5.0/docs/articles_en/assets/snippets/ov_model_snippets.py"
+                  return [dict(operation="openvino-affine", values=values, expected=expected, source=source)
+                          for values, expected in [
+                              ([0, 1, 2, 3, 4, 5], [0.5, 2, 3.5, 5, 6.5, 8]),
+                              ([-4, -2, 0, 2, 4, 6], [-5.5, -2.5, 0.5, 3.5, 6.5, 9.5])]]
               if distribution.lower() == "sentencepiece" and category == "ai":
                   return [dict(operation="sentencepiece", text=line, expected=line,
                                source="https://github.com/google/sentencepiece/tree/master/python")
@@ -279,6 +286,21 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "openvino-affine":
+                          import numpy as np
+                          import openvino as ov
+                          import openvino.opset12 as ops
+                          data = ops.parameter([3, 1, 2], ov.Type.f32)
+                          scaled = ops.multiply(data, ops.constant([1.5], ov.Type.f32))
+                          output = ops.add(scaled, ops.constant([0.5], ov.Type.f32))
+                          core = ov.Core()
+                          model = core.compile_model(ov.Model([ops.result(output)], [data], "affine"), "CPU")
+                          tensor = np.asarray(case["values"], dtype=np.float32).reshape(3, 1, 2)
+                          values = model([tensor])[model.output(0)]
+                          if values.shape != tensor.shape or values.ravel().tolist() != case["expected"]:
+                              raise RuntimeError(f"OpenVINO CPU inference mismatch: {values}")
+                          print(f"OpenVINO CPU {case['values']} => {values.ravel().tolist()}")
+                          continue
                       if case.get("operation") == "sentencepiece":
                           import io
                           from contextlib import chdir
@@ -376,6 +398,10 @@ jobs:
                   'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
               }
               $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
+              if(!$claims -and $key -ceq 'openvino-telemetry/2026.5.0' -and !$meta.info.license_expression -and $hash -ceq '0ab3dcd8de32652cd909c0ce42ae0a9d2cf946deaf72e2f56b3d38e7f25f7507' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/openvinotoolkit/telemetry' -and $meta.info.license -ceq 'OSI Approved :: Apache Software License' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Apache Software License'){
+                  $notice='staging/runtime/libs/openvino_telemetry-2026.5.0.dist-info/LICENSE'
+                  if((Get-FileHash -LiteralPath $notice).Hash -ceq '1EB85FC97224598DAD1852B5D6483BBCF0AA8608790DCC657A5A2A761AE9C8C6'){$claims='Apache-2.0'}
+              }
               if(!$claims -and $key -ceq 'jinja2/3.1.6' -and $hash -ceq '85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67' -and $meta.info.project_urls.Source -ceq 'https://github.com/pallets/jinja/'){
                   $notices=@(Get-ChildItem 'staging/runtime/libs/jinja2-3.1.6.dist-info' -Recurse -File -Filter 'LICENSE*' | Where-Object {(Get-FileHash -LiteralPath $_.FullName).Hash -ceq '3B49DCEE4105EB37BAC10FAF1BE260408FE85D252B8E9DF2E0979FC1E094437B'})
                   if($notices.Count -eq 1){$claims='BSD-3-Clause'}
