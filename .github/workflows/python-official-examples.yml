@@ -108,7 +108,8 @@ jobs:
               "ecommerce": (r"payment|checkout|order_item|sku|inventory|currency|cart_item|line_item|sale_price"
                             r"|discount_amount|tax_amount|order_total|unit_price|shipping_rate"),
               "short-video": (r"subtitle|timecode|frame_rate|framerate|video_frame|video_clip|video_codec"
-                              r"|srt_time|vtt_time|frame_timestamp|rgb_to_yuv|yuv_to_rgb"),
+                              r"|srt_time|vtt_time|frame_timestamp|rgb_to_yuv|yuv_to_rgb"
+                              r"|(?:^|_)(?:parse|read|write|format)_(?:srt|vtt|ass)(?:$|_)"),
               "live": r"rtmp|playlist|hls_|livestream|stream_key|m3u8|stream_url|media_sequence|mpegts|dash_manifest",
           }
           
@@ -429,6 +430,16 @@ jobs:
                       for alias in node.names:
                           if alias.asname or "." not in alias.name:
                               imports[alias.asname or alias.name] = (alias.name, None)
+          
+              def imported_function(node):
+                  if isinstance(node, ast.Name):
+                      return imports.get(node.id, (None, None))
+                  if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                      module, name = imports.get(node.value.id, (None, None))
+                      if name is None:
+                          return module, node.attr
+                  return None, None
+          
               functions = list(tree.body)
               for cls in tree.body:
                   if isinstance(cls, ast.ClassDef) and cls.name.startswith("Test"):
@@ -470,6 +481,10 @@ jobs:
                           call, target = stmt.value.args
                       else:
                           continue
+                      if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                              and call.func.attr == "tolist" and not call.args and not call.keywords):
+                          # The result comparator already converts arrays to lists.
+                          call = call.func.value
                       # Only use an assignment immediately preceding the assertion.
                       # Never follow an output through mutation, reassignment or a branch.
                       if isinstance(call, ast.Name) and pos:
@@ -480,15 +495,13 @@ jobs:
                               call = previous.value
                       if not isinstance(call, ast.Call) or not (call.args or call.keywords):
                           continue
-                      if isinstance(call.func, ast.Name):
-                          module, name = imports.get(call.func.id, (None, None))
-                      elif isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
-                          module, imported = imports.get(call.func.value.id, (None, None))
-                          name = call.func.attr if imported is None else None
-                      else:
-                          continue
+                      module, name = imported_function(call.func)
                       if not module or not name or not re.search(DOMAIN[category], name, re.I):
                           continue
+                      approximate = (isinstance(target, ast.Call) and len(target.args) == 1 and not target.keywords
+                                     and imported_function(target.func) == ("pytest", "approx"))
+                      if approximate:
+                          target = target.args[0]
                       for bindings in parameters:
                           def value(node):
                               if isinstance(node, ast.Name) and node.id in constants:
@@ -498,6 +511,11 @@ jobs:
                               args = [value(arg) for arg in call.args]
                               kwargs = {kw.arg: value(kw.value) for kw in call.keywords if kw.arg}
                               expected = value(target)
+                              if approximate:
+                                  # Apply the packaged test's stricter numeric comparator.
+                                  if type(expected) not in (int, float):
+                                      continue
+                                  expected = float(expected)
                               if len(kwargs) != len(call.keywords) or expected in (None, "", [], {}) or type(expected) is bool:
                                   continue
                               if any(expected == arg for arg in [*args, *kwargs.values()]):
@@ -1209,6 +1227,7 @@ jobs:
               @('@echo off','cd /d "%~dp0"','runtime\python.exe model-viewer.py %*') | Set-Content staging/打开模型.cmd -Encoding ascii
           }
           $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
+          $missingDependencyNotices=[Collections.Generic.List[string]]::new()
           foreach($entry in $licenses){
               if($upstream -ceq 'google/sentencepiece' -and $tag -ceq 'v0.2.3' -and $entry.Name -ceq 'sentencepiece-0.2.3.dist-info'){
                   $wheel=@($lock|Where-Object {$_ -cmatch '^sentencepiece==0\.2\.3  sha256:972af959c63cde446210a8935524806820c253afa4b0a97d83c206b857085f44  '})
@@ -1248,8 +1267,9 @@ jobs:
                   if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne 'C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4'){throw 'Reviewed Tokenizers license digest mismatch'}
                   [IO.File]::WriteAllBytes((Join-Path $entry.FullName 'LICENSE-upstream.txt'),$licenseBytes)
               }
-              if(!@(Get-ChildItem $entry.FullName -Recurse -File|Where-Object Name -match '^(licen[sc]e|copying|notice|authors)').Count){throw ("Dependency license files missing: "+$entry.Name)}
+              if(!@(Get-ChildItem $entry.FullName -Recurse -File|Where-Object Name -match '^(licen[sc]e|copying|notice|authors)').Count){$missingDependencyNotices.Add($entry.Name)}
           }
+          if($missingDependencyNotices.Count){throw ('Dependency license files missing: '+(($missingDependencyNotices|Sort-Object -Unique) -join ', '))}
           @('完整解压 ZIP，双击 运行示例.cmd。浏览器中显示实际输出和当前样例，点击按钮可重新运行。关闭命令窗口退出。', $dist, '随包提供官方函数样例、输入及固定的预期输出。',
             '随附 CPython 3.12 x64、精确版本依赖及每个包的许可文件，无需联网安装。sample.py 可在文本编辑器中查看或修改。',
             "上游 https://github.com/$upstream/releases/tag/$tag", "Python 运行时 $embed")|Set-Content staging/使用说明.txt -Encoding utf8
