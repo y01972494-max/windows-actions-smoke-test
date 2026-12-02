@@ -9,6 +9,8 @@
 # offline-test: mangiucugna/json_repair ai v0.64.10
 # offline-test: google-deepmind/optax ai v0.2.9
 # offline-test: online-ml/river ai 0.27.0
+# offline-test: johannfaouzi/pyts ai 0.14.1
+# retry-failed-run: 46816343132
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -185,6 +187,14 @@ jobs:
                            rate=0.125, expected=3.0, source=source),
                       dict(operation="online-linear-fit", training=[[1.0, -4.0], [1.0, -4.0]],
                            query=2.0, rate=0.25, expected=-6.0, source=source),
+                  ]
+              if category == "ai" and name == "pyts" and filename == "pyts-0.14.1-py3-none-any.whl":
+                  source = "https://pyts.readthedocs.io/en/stable/generated/pyts.approximation.PiecewiseAggregateApproximation.html"
+                  return [
+                      dict(operation="aggregate-series", values=[0, 2, 4, 6], window=2,
+                           expected=[1.0, 5.0], source=source),
+                      dict(operation="aggregate-series", values=[-6, 0, 0, 3, 6, 9], window=3,
+                           expected=[-2.0, 6.0], source=source),
                   ]
               if category == "ai" and name == "json-repair" and filename == "json_repair-0.64.10-py3-none-any.whl":
                   source = "https://github.com/mangiucugna/json_repair/blob/v0.64.10/tests/test_json_repair.py"
@@ -472,6 +482,14 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "aggregate-series":
+                          from pyts.approximation import PiecewiseAggregateApproximation
+                          model = PiecewiseAggregateApproximation(window_size=case["window"])
+                          actual = model.transform([case["values"]])[0].tolist()
+                          if not compare(actual, case["expected"]):
+                              raise ValueError(f"Unexpected time-series approximation: {actual}")
+                          print(f"PAA window {case['window']}, series {case['values']} => {actual}")
+                          continue
                       if case.get("operation") == "sgd-update":
                           import jax.numpy as jnp
                           import optax
@@ -679,6 +697,37 @@ jobs:
                   'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
               }
               $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
+              if(!$claims -and $key -ceq 'optax/0.2.9' -and $hash -ceq 'ec037b3975685e2550f9cc4994feda1492162ff9b812a0ea5face18c8fdf2948' -and $meta.info.project_urls.repository -ceq 'https://github.com/google-deepmind/optax'){
+                  $notice='staging/runtime/libs/optax-0.2.9.dist-info/licenses/LICENSE'
+                  if((Get-FileHash -LiteralPath $notice).Hash -cne 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'){throw 'Optax release notice does not match its tagged Apache license'}
+                  $claims='Apache-2.0'
+              }
+              if(!$claims -and $key -ceq 'scipy/1.18.1' -and $hash -ceq '5e4d44984abc0020154ea81b247adeddcc3ac5527b975ff798bd1ba0adc513c2' -and $meta.info.project_urls.source -ceq 'https://github.com/scipy/scipy'){
+                  $notice='staging/runtime/libs/scipy-1.18.1.dist-info/LICENSE.txt'
+                  if((Get-FileHash -LiteralPath $notice).Hash -cne 'F0F5C56B298EC9795DF1199EDC328A987242716D14A1BDE6813112E22DC15F99'){throw 'Unexpected SciPy Windows distribution notice'}
+                  $blas=@(Get-ChildItem -LiteralPath staging/runtime/libs/scipy.libs -File -Filter '*.dll')
+                  if($blas.Count -ne 1 -or $blas[0].Name -cne 'libscipy_openblas-197ee2fc9b4d071f7e048078cac74115.dll'){throw 'Unexpected native library in the SciPy Windows wheel'}
+                  $src=@($meta.urls|Where-Object {$_.filename -ceq 'scipy-1.18.1.tar.gz' -and !$_.yanked -and ([uri]$_.url).Host -ceq 'files.pythonhosted.org' -and $_.digests.sha256 -ceq '52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307'})
+                  if($src.Count -ne 1){throw 'Expected SciPy source archive unavailable'}
+                  $sourceDir=(New-Item -ItemType Directory -Force staging/依赖源码/scipy-1.18.1).FullName
+                  $sources=@(
+                      @('scipy-1.18.1.tar.gz',$src[0].url,$src[0].digests.sha256),
+                      @('openblas-source.tar.gz','https://codeload.github.com/OpenMathLib/OpenBLAS/tar.gz/5ffbf38b41a1fe494d038efcb09cf22f4d527c22','51257fb2f0aa7b4c23d9cf0302500b817dc82c0022ee681b24f9ab82dfd10312'),
+                      @('openblas-build-source.tar.gz','https://codeload.github.com/MacPython/openblas-libs/tar.gz/db637abddcd6abb7fcb63be7fbe418deeb4729db','47c6afa9d9b653de8b44985425f3531de02d1000bb26245cd73066a7d6ae2aa0'),
+                      @('LICENSE-openblas-windows.txt','https://raw.githubusercontent.com/MacPython/openblas-libs/db637abddcd6abb7fcb63be7fbe418deeb4729db/tools/LICENSE_win32.txt','1ce4c83d89bc30a0a97d4bc18d72ccaa9d3cb7c90ba1408c6b3e29ebf0c5a71c')
+                  )
+                  foreach($source in $sources){
+                      $local=Join-Path $sourceDir $source[0]
+                      Invoke-WebRequest $source[1] -OutFile $local -MaximumRedirection 0 -TimeoutSec 60
+                      if((Get-FileHash -LiteralPath $local).Hash -ine $source[2]){throw "Unexpected SciPy or OpenBLAS source digest: $($source[0])"}
+                      "$($source[0])  SHA-256: $($source[2])  $($source[1])"|Add-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
+                  }
+                  @('SciPy 官方 Windows x64 发布作业：https://github.com/scipy/scipy-release/actions/runs/32511181155/job/96929304447',
+                    'SciPy 固定发行版本的 OpenBLAS 依赖：https://github.com/scipy/scipy/blob/v1.18.1/requirements/openblas.txt',
+                    'GCC 运行库例外与源码：https://www.gnu.org/licenses/gcc-exception-3.1.html  https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran')|
+                      Add-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
+                  $claims=$true
+              }
               if(!$claims -and $key -ceq 'voyager/2.2.4' -and $upstream -ceq 'spotify/voyager' -and $hash -ceq '41a08c4c82f258a320f9e841811b20b3789f8d20a105ebbccce0a18bdf97b9ed' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/spotify/voyager' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Apache Software License'){$claims='Apache-2.0'}
               if(!$claims -and $key -ceq 'nltk/3.10.4' -and $hash -ceq '769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51' -and $meta.info.project_urls.'Source Code' -ceq 'https://github.com/nltk/nltk' -and $meta.info.license -ceq 'Apache License, Version 2.0' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Apache Software License'){
                   $notice='staging/runtime/libs/nltk-3.10.4.dist-info/licenses/LICENSE.txt'
