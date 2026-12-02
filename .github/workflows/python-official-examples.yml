@@ -13,7 +13,7 @@
 # offline-test: google/langextract ai v1.7.2
 # offline-test: python-adaptive/adaptive ai v1.5.5
 # offline-test: openai/openai-agents-python ai v0.26.2
-# retry-failed-run: 46824796916
+# retry-failed-run: 46925021572
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -813,6 +813,34 @@ jobs:
                       if((Get-FileHash -LiteralPath $fullLicense).Hash -cne 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'){throw 'Unexpected Apache license text'}
                   }
                   $claims=$reviewedNotice[5]
+              }
+              if(!$claims -and $key -ceq 'pywin32/312' -and $upstream -ceq 'openai/openai-agents-python' -and $tag -ceq 'v0.26.2' -and $hash -ceq 'b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/mhammond/pywin32'){
+                  # The official wheel has multiple licenses. Keep its notices and supply
+                  # the corresponding b312 source, including the LGPL adodbapi subtree.
+                  $noticeDir='staging/runtime/libs/pywin32-312.dist-info/licenses'
+                  $notices=@{
+                      'adodbapi/license.txt'='5EA2F23C7F00C3006BACF267183E816D8D4B6DC95EA57A4DDB0FF81DE6D8719E'
+                      'com/License.txt'='FAD39C18FC3825FA278DB1C86FD52CF88D7C525B3C2FBF7817FA383CBAE4D423'
+                      'com/win32comext/mapi/src/MAPIStubLibrary/LICENSE'='1C4CF44D2FB8BF2D10214D6DA80CC9E05502824CC4460F35BE4C7BCB4CDE53DA'
+                      'isapi/README.txt'='41383BCC95EDB8138D37077AE54BFDCBD2A3B77BF745A8529A9C161146E22303'
+                      'pythonwin/License.txt'='A74D826EFB242DB087B850348E20ABBFD591B51E2081F2048735290913872924'
+                      'pythonwin/Scintilla/License.txt'='57EC79BBEAB4FD1CF7460A7AD450D2AB01471810459AEAE9E75E4C66B472095F'
+                      'pythonwin/pywin/idle/LICENSE.txt'='A0FA1E7B8A4230055685E796548AC084A6C0EEA395294574093BBA72EFD9191B'
+                      'win32/License.txt'='A74D826EFB242DB087B850348E20ABBFD591B51E2081F2048735290913872924'
+                  }
+                  foreach($name in $notices.Keys){
+                      if((Get-FileHash -LiteralPath (Join-Path $noticeDir $name)).Hash -cne $notices[$name]){throw "Unexpected pywin32 b312 notice: $name"}
+                  }
+                  $sourceDir=(New-Item -ItemType Directory -Path staging/依赖源码/pywin32-b312 -Force).FullName
+                  $sourceUrl='https://codeload.github.com/mhammond/pywin32/zip/2a277cb5552756c2b4d42b524dc36d25e0bb6354'
+                  $sourceHash='1E679E6B691E153C1665E7AC2C03DD4E0E491CBEDF3D01DB2C61C36257C4ED39'
+                  $sourcePath=Join-Path $sourceDir 'pywin32-b312-source.zip'
+                  Invoke-WebRequest $sourceUrl -OutFile $sourcePath -MaximumRedirection 0 -TimeoutSec 60
+                  if((Get-FileHash -LiteralPath $sourcePath).Hash -cne $sourceHash){throw 'Unexpected pywin32 b312 source digest'}
+                  @('pywin32 b312 官方源码（含 LGPL-2.1 adodbapi）：https://github.com/mhammond/pywin32/tree/b312',
+                    "归档地址：$sourceUrl", "SHA-256：$sourceHash", '原始许可见 runtime/libs/pywin32-312.dist-info/licenses。') |
+                      Set-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
+                  $claims=$true
               }
               if(!$claims -and $key -ceq 'cffi/2.1.1' -and $hash -ceq 'f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a' -and $meta.info.project_urls.'Source Code' -ceq 'https://github.com/python-cffi/cffi'){
                   $noticeDir='staging/runtime/libs/cffi-2.1.1.dist-info/licenses'
