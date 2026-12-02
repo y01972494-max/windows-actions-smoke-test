@@ -1,0 +1,160 @@
+name: Cherry Studio Windows installer verification
+run-name: CherryHQ/cherry-studio @ ${{ inputs.release_tag }} [ai]
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Reviewed official release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - name: Package the official installer and matching source
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $tag=$env:RELEASE_TAG
+          if($tag -cne 'v2.2.6'){throw 'No reviewed offline checks for this Cherry Studio release'}
+          $commit='de8a0cf224498a007b4867461b08f088ec787a2f'
+          $upstream='CherryHQ/cherry-studio'
+          $asset='Cherry-Studio-2.2.6-win-x64-setup.exe'
+          $assetSHA='C46D93CB89065F0F13574E4479422DEAED77D7350C3F4F4984C394A8F42C9F73'
+          $sourceSHA='E65C2242CAAC35B2C3A833251DB5CA513BF692D5DFA078A0BC1DB048D1C158B5'
+          $licenseSHA='0D96A4FF68AD6D4B6F1F30F713B18D5184912BA8DD389F86AA7710DB079ABCB0'
+          $null=New-Item -ItemType Directory -Path staging,delivery
+          $null=New-Item -ItemType Directory -Path 'staging/对应源码'
+          $source='staging/对应源码/cherry-studio-v2.2.6-source.zip'
+          $sourceURL="https://codeload.github.com/$upstream/zip/$commit"
+          $assetURL="https://github.com/$upstream/releases/download/$tag/$asset"
+          Invoke-WebRequest $assetURL -OutFile (Join-Path staging $asset) -TimeoutSec 240
+          Invoke-WebRequest $sourceURL -OutFile $source -TimeoutSec 180 -MaximumRedirection 0
+          Invoke-WebRequest "https://raw.githubusercontent.com/$upstream/$commit/LICENSE" -OutFile staging/LICENSE-upstream.txt -TimeoutSec 25 -MaximumRedirection 0
+          foreach($entry in @(@((Join-Path staging $asset),$assetSHA),@($source,$sourceSHA),@('staging/LICENSE-upstream.txt',$licenseSHA))){
+              if((Get-FileHash -LiteralPath $entry[0]).Hash -cne $entry[1]){throw "Official artifact digest mismatch: $($entry[0])"}
+          }
+          @('Cherry Studio 社区版，Windows x64。','完整解压 ZIP 后双击官方安装器 Cherry-Studio-2.2.6-win-x64-setup.exe，按提示安装并从开始菜单启动。应用运行时随官方安装器提供。',
+            '实际使用时在模型提供商设置中选择并配置服务。服务可能需要自己的 API 密钥，或另外安装本地模型后端。',
+            '云端验收从最终 ZIP 的中文路径中运行安装器，使用本机模拟服务核对两种对话协议在断线、重启和恢复后的行为。',
+            '本包包含修订版对应源码和 AGPL-3.0 许可。构建入口为源码内 package.json 的 build:win:x64，版本与发布配置见源码的 .node-version 和 .github/workflows。',
+            "官方发行页 https://github.com/$upstream/releases/tag/$tag", "对应源码 $sourceURL", "源码 SHA-256 $sourceSHA", "原版安装器 SHA-256 $assetSHA") | Set-Content -LiteralPath staging/使用说明.txt -Encoding utf8
+          $archive='cherry-studio-v2.2.6-windows-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $archive),[IO.Compression.CompressionLevel]::NoCompression,$false)
+          if((Get-Item -LiteralPath "delivery/$archive").Length -gt 512MB){throw 'Delivery exceeds the collection package limit'}
+          Expand-Archive -LiteralPath $source -DestinationPath controller-src
+          Move-Item -LiteralPath "controller-src/cherry-studio-$commit" -Destination controller
+          & git -C controller init --quiet
+          "WAREHOUSE_PACKAGE=$archive" >> $env:GITHUB_ENV
+          "WAREHOUSE_INSTALLER=$asset" >> $env:GITHUB_ENV
+          "WAREHOUSE_INSTALLER_SHA=$assetSHA" >> $env:GITHUB_ENV
+          "WAREHOUSE_SOURCE_COMMIT=$commit" >> $env:GITHUB_ENV
+
+      - name: Provision the upstream Windows regression controller
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: controller/.node-version
+      - name: Use the publisher's locked pnpm version
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+        with:
+          package_json_file: controller/package.json
+      - name: Install the public regression controller dependencies
+        shell: pwsh
+        working-directory: controller
+        run: pnpm install --frozen-lockfile
+
+      - name: Install from the final ZIP and test chat recovery twice
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $delivery=(Resolve-Path delivery).Path
+          $archive=Join-Path $delivery $env:WAREHOUSE_PACKAGE
+          $unpacked=Join-Path $env:RUNNER_TEMP '中文 验收目录'
+          Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
+          $runRoot=Join-Path $unpacked '对话实测'
+          $env:CHERRY_TEST_RUN_DIR=$runRoot
+          $cover=Join-Path $delivery 'cover.png'
+          $tag='v2.2.6'
+          $asset=$env:WAREHOUSE_INSTALLER
+          if((Get-FileHash -LiteralPath (Join-Path $unpacked $asset)).Hash -cne $env:WAREHOUSE_INSTALLER_SHA){throw 'Installer differs from official artifact after extraction'}
+          Push-Location controller
+          try {
+              $controller=(Get-Location).Path
+              $cli='scripts/e2e/regression/cli.ts'
+              & pnpm exec tsx $cli initialize --run-dir $runRoot --mode tag --platform windows --task 'startup-smoke,chat-stream-failure' --ref $tag --sha $env:WAREHOUSE_SOURCE_COMMIT --runner windows-2022
+              $releaseDir=Join-Path $runRoot 'release'
+              Copy-Item -LiteralPath (Join-Path $unpacked $asset) -Destination (Join-Path $releaseDir $asset)
+              @'
+          import { join } from 'node:path'
+          import { sha256File } from './scripts/e2e/regression/artifacts'
+          import { installReleaseArtifact } from './scripts/e2e/regression/installation'
+          import { getRunPaths } from './scripts/e2e/regression/paths'
+          import { readRun, updateRunMetadata, writeRun } from './scripts/e2e/regression/state'
+          
+          async function main() {
+            const [root, name, expected] = process.argv.slice(2)
+            const paths = getRunPaths(root)
+            const installer = join(paths.artifacts, name)
+            const sha = await sha256File(installer)
+            if (sha.toUpperCase() !== expected) throw Error('Extracted installer digest mismatch')
+            const result = installReleaseArtifact(paths, 'windows', installer, sha)
+            writeRun(paths.runState, updateRunMetadata(readRun(paths.runState), {
+              artifactName: result.artifactName,
+              artifactSha256: result.artifactSha256
+            }))
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1 })
+          '@ | Set-Content -LiteralPath warehouse-install-verified.ts -Encoding utf8
+              & pnpm exec tsx warehouse-install-verified.ts $runRoot $asset $env:WAREHOUSE_INSTALLER_SHA
+              & pnpm exec tsx $cli mock-start --run-dir $runRoot
+              & pnpm exec tsx $cli preflight --run-dir $runRoot --task 'startup-smoke,chat-stream-failure'
+              & pnpm exec tsx $cli launch --run-dir $runRoot --target-root $controller --run-key ('warehouse-'+$env:GITHUB_RUN_ID)
+              & pnpm exec tsx $cli run-phase --run-dir $runRoot --phase startup
+              & pnpm exec tsx $cli run-phase --run-dir $runRoot --phase modelsAndAssistants
+              & pnpm exec tsx $cli finalize --run-dir $runRoot
+              & pnpm exec tsx $cli verify-evidence --run-dir $runRoot
+              & pnpm exec tsx $cli gate --run-dir $runRoot
+              $results=Get-Content -Raw -LiteralPath (Join-Path $runRoot 'run.json')|ConvertFrom-Json
+              foreach($case in 'S-01','C-03','C-04'){
+                  if($results.cases.$case.status -cne 'passed'){throw "Required packaged application case did not pass: $case"}
+              }
+              @'
+          import { RegressionApp } from './tests/e2e/regression/RegressionApp'
+          async function main() {
+            const [root, output] = process.argv.slice(2)
+            const app = new RegressionApp(root, 'warehouse-cover')
+            try {
+              const page = await app.mainWindow()
+              await page.screenshot({ path: output, timeout: 15000 })
+            } finally {
+              await app.disconnect()
+            }
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1 })
+          '@ | Set-Content -LiteralPath warehouse-capture.ts -Encoding utf8
+              & pnpm exec tsx warehouse-capture.ts $runRoot $cover
+          } finally {
+              try { & pnpm exec tsx scripts/e2e/regression/cli.ts cleanup --run-dir $runRoot } finally { Pop-Location }
+          }
+          if(!(Test-Path -LiteralPath $cover) -or (Get-Item -LiteralPath $cover).Length -lt 8000){throw 'Missing usable screenshot from the installed app'}
+          $sha=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
+          "$sha  $env:WAREHOUSE_PACKAGE"|Set-Content -LiteralPath (Join-Path $delivery 'SHA256SUMS.txt') -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: official Windows installer ran and the desktop window started';
+            core='Pass: upstream C-03 and C-04 retained partial chat text across simulated OpenAI and Claude connection failures and completed a follow-up after restart';
+            chinese='Pass: installed from the verified final ZIP extracted under a Chinese directory';category='ai';upstream='CherryHQ/cherry-studio';version=$tag}|
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $delivery 'cloud-tests.json') -Encoding utf8
+
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
