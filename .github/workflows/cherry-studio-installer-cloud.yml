@@ -75,7 +75,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference=$true
           $delivery=(Resolve-Path delivery).Path
           $archive=Join-Path $delivery $env:WAREHOUSE_PACKAGE
-          $unpacked=Join-Path $env:RUNNER_TEMP '中文 验收目录'
+          $unpacked=Join-Path $env:RUNNER_TEMP '中文验收目录'
           Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
           $runRoot=Join-Path $unpacked '对话实测'
           $env:CHERRY_TEST_RUN_DIR=$runRoot
