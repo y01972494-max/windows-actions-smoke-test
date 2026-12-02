@@ -1,0 +1,190 @@
+name: Shaka Player Windows live HLS verification
+run-name: shaka-project/shaka-player @ ${{ inputs.release_tag }} [live]
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Reviewed official release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - name: Package the official player and two synthetic live streams
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          if($env:RELEASE_TAG -cne 'v5.3.6'){throw 'No reviewed Windows bundle for this Shaka Player release'}
+          $null=New-Item -ItemType Directory -Path staging,delivery,upstream
+          $null=New-Item -ItemType Directory -Path staging/runtime,staging/vendor,staging/red,staging/blue
+          $playerURL='https://github.com/shaka-project/shaka-player/releases/download/v5.3.6/shaka-player-5.3.6.tgz'
+          $playerArchive='staging/vendor/shaka-player-5.3.6.tgz'
+          Invoke-WebRequest $playerURL -OutFile $playerArchive -TimeoutSec 90
+          if((Get-FileHash -LiteralPath $playerArchive).Hash -cne 'B1CE6CA2F18E55EA94E6F842C935CBBDA4F146BF6ABB7B34721D912FE8B8B5C5'){throw 'Official player archive digest mismatch'}
+          & tar.exe -xzf $playerArchive -C upstream
+          Copy-Item -LiteralPath upstream/package/dist/shaka-player.compiled.js -Destination staging/vendor
+          Invoke-WebRequest 'https://raw.githubusercontent.com/shaka-project/shaka-player/v5.3.6/LICENSE' -OutFile staging/LICENSE-upstream.txt -TimeoutSec 20 -MaximumRedirection 0
+          if((Get-FileHash -LiteralPath staging/LICENSE-upstream.txt).Hash -cne '20CE2EBA547FD0A8C4023511C003EABE510982A335CCCD4E270F1F55FFBD2250'){throw 'Unexpected tagged Shaka license'}
+          $nodeURL='https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip'
+          $nodeSHA='158F7685B44DE51F6C0DF1D153526CBCD3E1BC739A8DFC607721CEF75DE9E541'
+          Invoke-WebRequest $nodeURL -OutFile upstream/node.zip -TimeoutSec 90 -MaximumRedirection 0
+          if((Get-FileHash -LiteralPath upstream/node.zip).Hash -cne $nodeSHA){throw 'Official Node runtime digest mismatch'}
+          Expand-Archive -LiteralPath upstream/node.zip -DestinationPath upstream/node
+          $root='upstream/node/node-v24.21.0-win-x64'
+          Copy-Item -LiteralPath (Join-Path $root 'node.exe'),(Join-Path $root 'LICENSE') -Destination staging/runtime
+          foreach($fixture in @(@('red','320x180'),@('blue','256x144'))){
+              $key=$fixture[0]
+              $size=$fixture[1]
+              & ffmpeg.exe -hide_banner -loglevel error -f lavfi -i "color=c=${key}:s=${size}:r=12" -t 8 -an -pix_fmt yuv420p -c:v libx264 -g 12 -keyint_min 12 -sc_threshold 0 -f hls -hls_time 1 -hls_playlist_type event -hls_flags omit_endlist -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_segment_filename "staging/$key/segment%02d.m4s" "staging/$key/index.m3u8"
+              $manifest=Get-Content -LiteralPath "staging/$key/index.m3u8" -Raw
+              if(!$manifest.Contains('#EXT-X-PLAYLIST-TYPE:EVENT') -or $manifest.Contains('#EXT-X-ENDLIST')){throw 'Expected a live HLS event playlist'}
+          }
+          @'
+          <!doctype html>
+          <html lang="zh-CN"><meta charset="utf-8"><title>Shaka Player 直播验证</title>
+          <style>
+          body{margin:56px auto;max-width:880px;background:#f3f5f8;color:#192641;font:19px system-ui,"Microsoft YaHei",sans-serif}
+          video{display:block;width:100%;max-width:640px;background:#101725;margin:20px 0}
+          button,input{font:inherit;padding:10px 14px}button{cursor:pointer}input{width:430px}
+          </style>
+          <h1>Shaka Player 直播播放器</h1>
+          <p><button id="red">播放样例 A</button> <button id="blue">播放样例 B</button></p>
+          <p><label for="stream">直播流地址</label> <input id="stream" type="url" placeholder="https://example.com/live.m3u8"> <button id="custom">播放</button></p>
+          <video id="video" muted playsinline controls></video><p id="status" role="status">请选择一个直播流</p>
+          <script src="/vendor/shaka-player.compiled.js"></script><script>
+          const video = document.getElementById('video');
+          const status = document.getElementById('status');
+          shaka.polyfill.installAll();
+          const player = new shaka.Player();
+          const attached = player.attach(video);
+          async function play(source) {
+            try {
+              status.textContent = '正在加载';
+              delete video.dataset.live;
+              await attached;
+              await player.load(source);
+              await video.play();
+              video.dataset.live = String(player.isLive());
+              status.textContent = (player.isLive() ? '直播流' : '点播流') + '正在播放 ' + video.videoWidth + ' × ' + video.videoHeight;
+            } catch (error) { status.textContent = '播放失败 ' + error.code; }
+          }
+          document.getElementById('red').onclick = () => play('/red/index.m3u8');
+          document.getElementById('blue').onclick = () => play('/blue/index.m3u8');
+          document.getElementById('custom').onclick = () => {
+            try {
+              const url = new URL(document.getElementById('stream').value);
+              if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw Error('bad URL');
+              play(url.href);
+            } catch { status.textContent = '请输入有效的 HTTP 或 HTTPS 地址'; }
+          };
+          </script></html>
+          '@ | Set-Content -LiteralPath staging/index.html -Encoding utf8
+          @'
+          const { createServer } = require('node:http');
+          const { createReadStream, writeFileSync, statSync } = require('node:fs');
+          const path = require('node:path');
+          const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+            '.m3u8': 'application/vnd.apple.mpegurl', '.mp4': 'video/mp4', '.m4s': 'video/iso.segment' };
+          const server = createServer((req, res) => {
+            const route = req.url === '/' ? '/index.html' : req.url;
+            if (req.method !== 'GET' || !/^\/(?:index\.html|vendor\/shaka-player\.compiled\.js|(?:red|blue)\/(?:index\.m3u8|init\.mp4|segment\d{2}\.m4s))$/.test(route)) {
+              res.writeHead(404).end();
+              return;
+            }
+            const filename = path.join(__dirname, route.slice(1));
+            try {
+              const size = statSync(filename).size;
+              res.writeHead(200, { 'Content-Length': size, 'Content-Type': types[path.extname(filename)], 'Cache-Control': 'no-store' });
+              createReadStream(filename).on('error', () => res.destroy()).pipe(res);
+            } catch { res.writeHead(404).end(); }
+          });
+          server.listen(0, '127.0.0.1', () => {
+            const url = 'http://127.0.0.1:' + server.address().port + '/';
+            const [option, ready] = process.argv.slice(2);
+            if (option === '--ready-file' && ready) writeFileSync(ready, url, { flag: 'wx' });
+            console.log(url);
+          });
+          '@ | Set-Content -LiteralPath staging/player.cjs -Encoding utf8
+          @('@echo off','cd /d "%~dp0"','runtime\node.exe player.cjs %*')|Set-Content -LiteralPath staging/启动直播播放器.cmd -Encoding ascii
+          @('Shaka Player v5.3.6，适用于有系统浏览器的 Windows x64。','完整解压，双击「启动直播播放器.cmd」。把窗口中显示的本机地址粘贴到浏览器，可直接播放两条随包 HLS 直播样例。',
+            '输入自己的直播流地址时，流服务需要允许浏览器跨域访问。关闭命令窗口即可停止播放器。','原版 Shaka Player 发行包见 vendor 目录，Node 许可见 runtime/LICENSE。',
+            "Shaka Player 官方发行包 $playerURL", "Node 运行时 $nodeURL SHA-256 $nodeSHA")|Set-Content -LiteralPath staging/使用说明.txt -Encoding utf8
+          $package='shaka-player-v5.3.6-windows-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
+          "WAREHOUSE_PACKAGE=$package" >> $env:GITHUB_ENV
+
+      - name: Play both streams from the final ZIP in a Chinese directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          & npm.cmd install --prefix tester --no-save --ignore-scripts playwright-core@1.51.1
+          $package=$env:WAREHOUSE_PACKAGE
+          $dest=Join-Path $env:RUNNER_TEMP 'Shaka 中文验收目录'
+          Expand-Archive -LiteralPath "delivery/$package" -DestinationPath $dest
+          $ready=Join-Path $env:RUNNER_TEMP ('shaka-'+[guid]::NewGuid()+'.txt')
+          $env:COVER_PATH=Join-Path (Resolve-Path delivery).Path 'cover.png'
+          $env:EDGE_EXE=Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+          @'
+          const assert = require('node:assert/strict');
+          const { chromium } = require('playwright-core');
+          async function main() {
+            const [url] = process.argv.slice(2);
+            const browser = await chromium.launch({ executablePath: process.env.EDGE_EXE, headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
+            try {
+              const page = await browser.newPage({ viewport: { width: 1040, height: 820 } });
+              await page.goto(url);
+              for (const [id, width, height, channel] of [['red', 320, 180, 0], ['blue', 256, 144, 2]]) {
+                const received = page.waitForResponse(r => r.url().includes('/' + id + '/segment') && r.ok());
+                await page.locator('#' + id).click();
+                await received;
+                await page.waitForFunction(([w, h]) => {
+                  const video = document.getElementById('video');
+                  return video.dataset.live === 'true' && video.videoWidth === w && video.videoHeight === h &&
+                    video.currentTime > 0.25 && !video.paused && video.readyState >= 2;
+                }, [width, height], { timeout: 25000 });
+                const pixel = await page.locator('#video').evaluate(video => {
+                  const canvas = document.createElement('canvas');
+                  canvas.width = canvas.height = 1;
+                  const context = canvas.getContext('2d');
+                  context.drawImage(video, 0, 0, 1, 1);
+                  return Array.from(context.getImageData(0, 0, 1, 1).data);
+                });
+                assert.ok(pixel[channel] >= 170 && pixel.slice(0, 3).every((value, index) => index === channel || value <= 60), `${id} decoded frame ${pixel}`);
+                console.log(`Live HLS ${id} ${width}x${height}, decoded pixel ${pixel.slice(0, 3).join(',')}`);
+              }
+              await page.screenshot({ path: process.env.COVER_PATH });
+            } finally { await browser.close(); }
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1; });
+          '@ | Set-Content -LiteralPath tester/verify.cjs -Encoding utf8
+          $process=Start-Process $env:ComSpec -WorkingDirectory $dest -ArgumentList ('/d /c call "启动直播播放器.cmd" --ready-file "'+$ready+'"') -PassThru
+          try {
+              $until=[DateTimeOffset]::UtcNow.AddSeconds(30)
+              while(!(Test-Path -LiteralPath $ready) -and !$process.HasExited -and [DateTimeOffset]::UtcNow -lt $until){Start-Sleep -Milliseconds 300}
+              if(!(Test-Path -LiteralPath $ready)){throw 'Final ZIP player did not start from its launcher'}
+              $url=(Get-Content -Raw -LiteralPath $ready).Trim()
+              if($url -cnotmatch '^http://127\.0\.0\.1:[0-9]+/$'){throw 'Unexpected player address'}
+              & node.exe tester/verify.cjs $url
+          } finally {if(!$process.HasExited){$process.Kill($true)}}
+          if(!(Test-Path -LiteralPath $env:COVER_PATH) -or (Get-Item -LiteralPath $env:COVER_PATH).Length -lt 8000){throw 'Missing actual player screenshot'}
+          $sha=(Get-FileHash -LiteralPath "delivery/$package").Hash.ToLowerInvariant()
+          "$sha  $package"|Set-Content -LiteralPath delivery/SHA256SUMS.txt -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final ZIP launcher served the official Shaka Player';
+            core='Pass: downloaded HLS fragments, played two live event streams and checked 320x180 red and 256x144 blue decoded frames';
+            chinese='Pass: extracted final ZIP to Chinese path and launched with the bundled Windows runtime';category='live';upstream='shaka-project/shaka-player';version='v5.3.6'}|
+            ConvertTo-Json|Set-Content -LiteralPath delivery/cloud-tests.json -Encoding utf8
+
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
