@@ -1,3 +1,4 @@
+# retry-failed-run: 46787375642
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -80,7 +81,8 @@ jobs:
           CASES = ROOT / "功能样例.json"
           DOMAIN = {
               "ai": (r"tokeniz|token_id|predict|classif|inference|embed|forecast|segment|stemming|lemmati|quantiz|softmax|attention"
-                     r"|confusion_matrix|f1_score|precision_score|recall_score|bleu_score|word_error_rate|box_iou|non_max_suppression"),
+                     r"|confusion_matrix|f1_score|precision_score|recall_score|bleu_score|word_error_rate|box_iou|non_max_suppression"
+                     r"|(?:^|_)(?:dtw|soft_dtw|lcss|barycenter)(?:$|_)|mean_absolute_scaled_error|pinball_loss"),
               "ecommerce": (r"payment|checkout|order_item|sku|inventory|currency|cart_item|line_item|sale_price"
                             r"|discount_amount|tax_amount|order_total|unit_price|shipping_rate"),
               "short-video": (r"subtitle|timecode|frame_rate|framerate|video_frame|video_clip|video_codec"
@@ -178,6 +180,8 @@ jobs:
           def published_examples(distribution, category, wheel, sdist):
               modules = set()
               tests = []
+              exports = {}
+              private_examples = {}
               for file, read in python_sources(distribution, wheel):
                   if not all(part.isidentifier() for part in file.parts[:-1]):
                       continue
@@ -192,8 +196,6 @@ jobs:
                          for part in file.parts[:-1]):
                       continue
                   stem = file.stem
-                  if stem.startswith("_") and stem != "__init__":
-                      continue
                   parts = list(file.parts[:-1])
                   if stem != "__init__":
                       parts.append(stem)
@@ -204,6 +206,22 @@ jobs:
                       tree = ast.parse(read(), filename=str(file))
                   except (SyntaxError, ValueError, RecursionError):
                       continue
+                  private = stem.startswith("_") and stem != "__init__"
+                  if stem == "__init__":
+                      # A package can expose an implementation function through a public import.
+                      for node in tree.body:
+                          if not isinstance(node, ast.ImportFrom) or not node.module:
+                              continue
+                          if node.level:
+                              if node.level > len(parts):
+                                  continue
+                              origin = ".".join(parts[:len(parts) - node.level + 1] + [node.module])
+                          else:
+                              origin = node.module
+                          for alias in node.names:
+                              public = alias.asname or alias.name
+                              if public.isidentifier() and not public.startswith("_"):
+                                  exports[(module, public)] = (origin, alias.name)
                   for fn in tree.body:
                       if not isinstance(fn, ast.FunctionDef) or fn.name.startswith("_"):
                           continue
@@ -230,16 +248,23 @@ jobs:
                                   continue
                               record = dict(module=module, function=fn.name, args=args, kwargs=kwargs, expected=expected)
                               if len(json.dumps(record, ensure_ascii=False)) <= 2000:
-                                  yield dict(record, source=f"{file}:{fn.lineno}")
+                                  case = dict(record, source=f"{file}:{fn.lineno}")
+                                  if private:
+                                      private_examples.setdefault((module, fn.name), []).append(case)
+                                  else:
+                                      yield case
                           except (SyntaxError, ValueError, TypeError, OverflowError):
                               continue
-              for record in tests:
-                  if (record["module"], record["function"]) in modules:
-                      yield record
-              if sdist:
-                  for record in source_assertions(sdist, category):
-                      if (record["module"], record["function"]) in modules:
-                          yield record
+              for public, implementation in exports.items():
+                  if implementation in modules:
+                      for case in private_examples.get(implementation, []):
+                          yield dict(case, module=public[0], function=public[1], defined_in=implementation[0])
+              for records in (tests, source_assertions(sdist, category) if sdist else ()):
+                  for record in records:
+                      identity = record["module"], record["function"]
+                      implementation = exports.get(identity, identity)
+                      if implementation in modules and not any(p.startswith("_") for p in identity[0].split(".")):
+                          yield dict(record, defined_in=implementation[0])
           
           
           def published_parameters(fn):
@@ -287,7 +312,16 @@ jobs:
                   if not isinstance(fn, ast.FunctionDef) or not fn.name.startswith("test_"):
                       continue
                   parameters = published_parameters(fn)
+                  constants = {}
                   for stmt in fn.body:
+                      if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                          local = stmt.targets[0].id
+                          constants.pop(local, None)
+                          try:
+                              constants[local] = literal(stmt.value)
+                          except (TypeError, ValueError, SyntaxError, OverflowError):
+                              pass
+                          continue
                       expr = stmt.test if isinstance(stmt, ast.Assert) else None
                       if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], ast.Eq):
                           call, target = expr.left, expr.comparators[0]
@@ -295,6 +329,19 @@ jobs:
                             and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "assertEqual"
                             and isinstance(stmt.value.func.value, ast.Name) and stmt.value.func.value.id == "self"
                             and len(stmt.value.args) == 2 and not stmt.value.keywords):
+                          call, target = stmt.value.args
+                      elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and len(stmt.value.args) == 2 and not stmt.value.keywords:
+                          assertion = stmt.value.func
+                          if isinstance(assertion, ast.Name):
+                              origin, opname = imports.get(assertion.id, (None, None))
+                          elif (isinstance(assertion, ast.Attribute) and isinstance(assertion.value, ast.Attribute)
+                                and assertion.value.attr == "testing" and isinstance(assertion.value.value, ast.Name)
+                                and imports.get(assertion.value.value.id) == ("numpy", None)):
+                              origin, opname = "numpy.testing", assertion.attr
+                          else:
+                              continue
+                          if origin != "numpy.testing" or opname not in {"assert_allclose", "assert_array_equal"}:
+                              continue
                           call, target = stmt.value.args
                       else:
                           continue
@@ -311,6 +358,8 @@ jobs:
                           continue
                       for bindings in parameters:
                           def value(node):
+                              if isinstance(node, ast.Name) and node.id in constants:
+                                  return constants[node.id]
                               return bindings[node.id] if isinstance(node, ast.Name) else literal(node)
                           try:
                               args = [value(arg) for arg in call.args]
@@ -415,7 +464,7 @@ jobs:
                           print(f"Grid {grid}, loss (x - {center})^2 => x={result['x']}, loss={result['loss']}")
                           continue
                       fn = getattr(importlib.import_module(case["module"]), case["function"])
-                      if fn.__module__ != case["module"]:
+                      if fn.__module__ != case.get("defined_in", case["module"]):
                           raise ValueError("Published function does not belong to the selected module")
                       value = fn(*case["args"], **case["kwargs"])
                       if not compare(value, case["expected"]):
