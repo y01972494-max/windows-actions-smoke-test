@@ -1,0 +1,183 @@
+name: Stripe Node SDK Windows delivery verification
+run-name: stripe/stripe-node @ ${{ inputs.release_tag }} [ecommerce]
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Reviewed official release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - name: Package the publisher's SDK and Node runtime
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          if($env:RELEASE_TAG -cne 'v23.2.0'){throw 'No reviewed Windows bundle for this Stripe SDK release'}
+          $dist='https://registry.npmjs.org/stripe/-/stripe-23.2.0.tgz'
+          $integrity='sha512-0W0J4yA9qFO2rnF61v8Y62OiO2SmAR+Cv04VJaFUMpCxiq8lG5bxEYbeSMSpMDR9ofFZGd+Z/iUIgSFbOolmUw=='
+          $meta=Invoke-RestMethod 'https://registry.npmjs.org/stripe/23.2.0' -TimeoutSec 15
+          if($meta.name -cne 'stripe' -or $meta.version -cne '23.2.0' -or $meta.repository.url -cne 'git+https://github.com/stripe/stripe-node.git' -or $meta.license -cne 'MIT' -or $meta.dist.tarball -cne $dist -or $meta.dist.integrity -cne $integrity -or @($meta.dependencies.psobject.Properties).Count){throw 'Unexpected npm release identity or runtime requirements'}
+          $null=New-Item -ItemType Directory -Path staging,delivery,upstream
+          $null=New-Item -ItemType Directory -Path staging/runtime,staging/node_modules
+          Invoke-WebRequest $dist -OutFile upstream/stripe.tgz -TimeoutSec 45 -MaximumRedirection 0
+          $fileHash=(Get-FileHash -LiteralPath upstream/stripe.tgz -Algorithm SHA512).Hash
+          if('sha512-'+[Convert]::ToBase64String([Convert]::FromHexString($fileHash)) -cne $integrity){throw 'Stripe npm archive integrity mismatch'}
+          & tar.exe -xzf upstream/stripe.tgz -C upstream
+          Move-Item -LiteralPath upstream/package -Destination staging/node_modules/stripe
+          $nodeURL='https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip'
+          $nodeSHA='158F7685B44DE51F6C0DF1D153526CBCD3E1BC739A8DFC607721CEF75DE9E541'
+          Invoke-WebRequest $nodeURL -OutFile upstream/node.zip -TimeoutSec 90 -MaximumRedirection 0
+          if((Get-FileHash -LiteralPath upstream/node.zip).Hash -cne $nodeSHA){throw 'Official Node runtime digest mismatch'}
+          Expand-Archive -LiteralPath upstream/node.zip -DestinationPath upstream/node
+          $root='upstream/node/node-v24.21.0-win-x64'
+          Copy-Item -LiteralPath (Join-Path $root 'node.exe'),(Join-Path $root 'LICENSE') -Destination staging/runtime
+          Invoke-WebRequest 'https://raw.githubusercontent.com/stripe/stripe-node/v23.2.0/LICENSE' -OutFile staging/LICENSE-upstream.txt -TimeoutSec 20 -MaximumRedirection 0
+          if((Get-FileHash -LiteralPath staging/LICENSE-upstream.txt).Hash -cne 'B36D54D51AC6F20B867C24264B9433F54372C3370D4984CF1C9884C5C6DE1F7A'){throw 'Unexpected tagged Stripe license'}
+          if(!(Test-Path -LiteralPath staging/node_modules/stripe/LICENSE)){throw 'Stripe npm license missing'}
+          @'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const http = require('node:http');
+          const fs = require('node:fs');
+          const Stripe = require('stripe');
+
+          async function main() {
+            const planned = [
+              { reference: 'order-a', name: '相机配件', quantity: 3, unit: 1200, total: 3600 },
+              { reference: 'order-b', name: '桌面支架', quantity: 5, unit: 725, total: 3625 }
+            ];
+            const checked = [];
+            let requestFailure;
+            let display;
+            const server = http.createServer(async (request, response) => {
+              try {
+                if (request.method === 'GET' && request.url === '/' && display) {
+                  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(display);
+                  return;
+                }
+                assert.equal(request.method, 'POST');
+                assert.equal(request.url, '/v1/checkout/sessions');
+                assert.equal(request.headers.authorization, 'Bearer sk_test_warehouse_fixture');
+                const chunks = [];
+                for await (const chunk of request) chunks.push(chunk);
+                const fields = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+                const fixture = planned[checked.length];
+                assert.ok(fixture);
+                assert.equal(fields.get('client_reference_id'), fixture.reference);
+                assert.equal(fields.get('mode'), 'payment');
+                assert.equal(fields.get('line_items[0][price_data][currency]'), 'usd');
+                assert.equal(fields.get('line_items[0][price_data][product_data][name]'), fixture.name);
+                const quantity = Number(fields.get('line_items[0][quantity]'));
+                const unit = Number(fields.get('line_items[0][price_data][unit_amount]'));
+                assert.equal(quantity, fixture.quantity);
+                assert.equal(unit, fixture.unit);
+                checked.push(fixture.reference);
+                response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+                  id: 'cs_test_' + fixture.reference, object: 'checkout.session', mode: 'payment',
+                  amount_total: quantity * unit, currency: 'usd', client_reference_id: fixture.reference
+                }));
+              } catch (error) {
+                requestFailure = error;
+                response.writeHead(400, { 'Content-Type': 'application/json' })
+                  .end(JSON.stringify({ error: { type: 'invalid_request_error', message: error.message } }));
+              }
+            });
+            await new Promise((resolve, reject) => {
+              server.once('error', reject);
+              server.listen(0, '127.0.0.1', resolve);
+            });
+            try {
+              const port = server.address().port;
+              const sdk = new Stripe('sk_test_warehouse_fixture', {
+                host: '127.0.0.1', port, protocol: 'http', timeout: 5000, maxNetworkRetries: 0
+              });
+              const results = [];
+              for (const item of planned) {
+                const receipt = await sdk.checkout.sessions.create({
+                  mode: 'payment', client_reference_id: item.reference,
+                  success_url: `http://127.0.0.1:${port}/success`,
+                  line_items: [{ quantity: item.quantity, price_data: {
+                    unit_amount: item.unit, currency: 'usd', product_data: { name: item.name }
+                  } }]
+                });
+                assert.equal(receipt.client_reference_id, item.reference);
+                assert.equal(receipt.amount_total, item.total);
+                assert.equal(receipt.currency, 'usd');
+                results.push({ item: item.name, quantity: item.quantity, unit: item.unit, total: receipt.amount_total });
+              }
+              assert.deepEqual(checked, planned.map(item => item.reference));
+              console.log(JSON.stringify(results));
+              const rows = results.map(row => `<tr><td>${row.item}</td><td>${row.quantity}</td><td>${row.unit}</td><td>${row.total}</td></tr>`).join('');
+              display = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Stripe 结算样例</title>' +
+                '<style>body{font:22px system-ui,"Microsoft YaHei",sans-serif;margin:80px;color:#161c39}' +
+                'table{border-collapse:collapse;margin-top:30px}th,td{padding:16px 22px;border-bottom:1px solid #dbe3f5;text-align:left}</style>' +
+                '<h1>Stripe Node SDK 本机结算实测</h1><p>模拟服务核对请求字段并回传订单金额。金额单位为美分。</p>' +
+                '<table><tr><th>商品</th><th>数量</th><th>单价</th><th>SDK 读取的总额</th></tr>' + rows + '</table></html>';
+              const [option, readyPath] = process.argv.slice(2);
+              if (option === '--ready-file' && readyPath) {
+                fs.writeFileSync(readyPath, JSON.stringify({ url: `http://127.0.0.1:${port}/`, results }), { flag: 'wx' });
+                return;
+              }
+              server.close();
+            } catch (error) {
+              server.close();
+              throw requestFailure ?? error;
+            }
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1; });
+          '@ | Set-Content -LiteralPath staging/checkout-example.cjs -Encoding utf8
+          @('@echo off','cd /d "%~dp0"','runtime\node.exe checkout-example.cjs %*')|Set-Content -LiteralPath staging/运行结算示例.cmd -Encoding ascii
+          @('Stripe Node SDK v23.2.0，内置 Windows x64 Node 运行时。', '完整解压后双击「运行结算示例.cmd」。示例使用两笔本机模拟订单，输出十进制最小货币单位的数量、单价与总额。',
+            'checkout-example.cjs 包含可复用的 API 调用与响应核对。正式使用 Stripe 服务时，按官方文档配置自己的测试或正式账号。',
+            '官方发行 https://github.com/stripe/stripe-node/releases/tag/v23.2.0', "SDK 包 $dist $integrity", "Node 运行时 $nodeURL SHA-256 $nodeSHA")|Set-Content -LiteralPath staging/使用说明.txt -Encoding utf8
+          $package='stripe-node-v23.2.0-windows-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
+          "WAREHOUSE_PACKAGE=$package" >> $env:GITHUB_ENV
+
+      - name: Verify two checkouts from the final ZIP in a Chinese directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=$env:WAREHOUSE_PACKAGE
+          $destination=Join-Path $env:RUNNER_TEMP 'Stripe 中文验收目录'
+          $coverPath=Join-Path (Resolve-Path -LiteralPath delivery).Path 'cover.png'
+          Expand-Archive -LiteralPath "delivery/$package" -DestinationPath $destination
+          $ready=Join-Path $env:RUNNER_TEMP ('stripe-'+[guid]::NewGuid()+'.json')
+          $node=Start-Process $env:ComSpec -WorkingDirectory $destination -ArgumentList ('/d /c call "运行结算示例.cmd" --ready-file "'+$ready+'"') -PassThru
+          try {
+              $until=[DateTimeOffset]::UtcNow.AddSeconds(35)
+              while(!(Test-Path -LiteralPath $ready) -and !$node.HasExited -and [DateTimeOffset]::UtcNow -lt $until){Start-Sleep -Milliseconds 300}
+              if(!(Test-Path -LiteralPath $ready)){throw 'Final ZIP sample did not start or did not complete the checkout checks'}
+              $state=Get-Content -Raw -LiteralPath $ready|ConvertFrom-Json
+              if($state.url -cnotmatch '^http://127\.0\.0\.1:[0-9]+/$' -or $state.results.Count -ne 2 -or $state.results[0].total -ne 3600 -or $state.results[1].total -ne 3625){throw 'Unexpected checkout totals'}
+              $page=(Invoke-WebRequest $state.url -TimeoutSec 10).Content
+              foreach($expected in '</td><td>3600</td>','</td><td>3625</td>'){if(!$page.Contains($expected)){throw 'Rendered checkout evidence missing'}}
+              $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+              $profile=Join-Path $env:RUNNER_TEMP ('stripe-edge-'+[guid]::NewGuid())
+              $browser=Start-Process $edge -ArgumentList @('--headless=new','--disable-gpu','--hide-scrollbars','--window-size=1140,740',('--user-data-dir="'+$profile+'"'),('--screenshot="'+$coverPath+'"'),$state.url) -PassThru
+              try {if(!$browser.WaitForExit(30000) -or $browser.ExitCode -ne 0){throw 'Checkout window capture failed'}}
+              finally{if(!$browser.HasExited){$browser.Kill()}}
+              if(!(Test-Path -LiteralPath $coverPath) -or (Get-Item -LiteralPath $coverPath).Length -lt 8000){throw 'Missing checkout screenshot'}
+          } finally {if(!$node.HasExited){$node.Kill($true)}}
+          $sha=(Get-FileHash -LiteralPath "delivery/$package").Hash.ToLowerInvariant()
+          "$sha  $package"|Set-Content -LiteralPath delivery/SHA256SUMS.txt -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: packaged Node runtime started the Stripe SDK sample';
+            core='Pass: the official Stripe SDK sent two checkout requests to the loopback fixture and read the verified totals 3600 and 3625';
+            chinese='Pass: final ZIP launched from a Chinese directory and processed Chinese product names';category='ecommerce';upstream='stripe/stripe-node';version='v23.2.0'}|
+            ConvertTo-Json|Set-Content -LiteralPath delivery/cloud-tests.json -Encoding utf8
+
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
