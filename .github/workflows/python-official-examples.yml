@@ -1,4 +1,4 @@
-# retry-failed-run: 46805937815
+# retry-failed-run: 46790460033
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -156,6 +156,16 @@ jobs:
           
           
           def extract_cases(distribution, category, wheel=None, sdist=None):
+              if (distribution.lower() == "youtube-transcript-api" and category == "short-video" and wheel
+                      and Path(wheel).name == "youtube_transcript_api-1.2.5-py3-none-any.whl"):
+                  source = ("https://github.com/jdepoix/youtube-transcript-api/blob/v1.2.5/"
+                            "youtube_transcript_api/test/test_formatters.py")
+                  snippets = [["Test line 1", 0.0, 1.50], ["line between", 1.5, 2.0],
+                              ["testing the end line", 2.5, 3.25]]
+                  srt = "1\n00:00:00,000 --> 00:00:01,500\nTest line 1\n\n2\n00:00:01,500 --> 00:00:02,500\nline between\n\n3\n00:00:02,500 --> 00:00:05,750\ntesting the end line\n"
+                  vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nTest line 1\n\n00:00:01.500 --> 00:00:02.500\nline between\n\n00:00:02.500 --> 00:00:05.750\ntesting the end line\n"
+                  return [dict(operation="format-captions", format=kind, snippets=snippets, expected=output, source=source)
+                          for kind, output in (("srt", srt), ("vtt", vtt))]
               if (distribution.lower() == "netron" and category == "ai" and wheel
                       and Path(wheel).name == "netron-9.3.8-py3-none-any.whl"):
                   base = ("https://github.com/onnx/onnx/tree/e1ac8e74b620bbdc7ba07f0440806bd93f651a28/"
@@ -414,6 +424,17 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "format-captions":
+                          from youtube_transcript_api.formatters import (
+                              FetchedTranscript, FetchedTranscriptSnippet, SRTFormatter, WebVTTFormatter)
+                          clip = FetchedTranscript(snippets=[FetchedTranscriptSnippet(*row) for row in case["snippets"]],
+                                                   video_id="12345", language="English", language_code="en", is_generated=True)
+                          formatter = {"srt": SRTFormatter, "vtt": WebVTTFormatter}[case["format"]]()
+                          actual = formatter.format_transcript(clip)
+                          if actual != case["expected"]:
+                              raise ValueError(f"Caption text, cue order or timestamps differ: {actual!r}")
+                          print(f"{case['format'].upper()} verified {len(clip.snippets)} caption cues: {actual!r}")
+                          continue
                       if case.get("operation") == "view-onnx":
                           import runpy
                           verify = runpy.run_path(str(ROOT / "model-viewer.py"))["verify"]
