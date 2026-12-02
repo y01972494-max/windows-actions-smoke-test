@@ -199,14 +199,16 @@ jobs:
               const status = page.getByRole('status');
               await page.goto(url);
               await page.getByRole('button', { name: '载入三色样例' }).click();
-              await page.waitForFunction(() => document.getElementById('status').textContent.includes('样例已就绪'));
+              try {
+                await status.filter({ hasText: '样例已就绪' }).waitFor({ state: 'visible', timeout: 15000 });
+              } catch (error) { throw new Error(await status.textContent(), { cause: error }); }
               for (const [start, end, width, height, channel] of [[0, 1, 160, 90, 0], [2, 3, 128, 72, 2]]) {
                 await page.locator('#start').fill(String(start));
                 await page.locator('#end').fill(String(end));
                 await page.locator('#width').fill(String(width));
                 await page.getByRole('button', { name: '裁剪并生成 WebM' }).click();
                 try {
-                  await page.waitForFunction(() => document.getElementById('status').textContent.includes('裁剪完成'));
+                  await status.filter({ hasText: '裁剪完成' }).waitFor({ state: 'visible', timeout: 15000 });
                   const info = await page.locator('video').evaluate(async v => {
                     async function once(name) {
                       return new Promise((resolve, reject) => {
