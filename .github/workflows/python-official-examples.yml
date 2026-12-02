@@ -14,7 +14,7 @@
 # offline-test: python-adaptive/adaptive ai v1.5.5
 # offline-test: openai/openai-agents-python ai v0.26.2
 # offline-test: haris-musa/excel-mcp-server ai v2.3.8
-# retry-failed-run: 46934442598
+# retry-failed-run: 46935565155
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -888,6 +888,14 @@ jobs:
                   @('pywin32 b312 官方源码（含 LGPL-2.1 adodbapi）：https://github.com/mhammond/pywin32/tree/b312',
                     "归档地址：$sourceUrl", "SHA-256：$sourceHash", '原始许可见 runtime/libs/pywin32-312.dist-info/licenses。') |
                       Set-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
+                  # Embedded Python skips site and does not process the wheel's .pth file.
+                  # Keep Python isolated and use the executable's directory for these DLLs.
+                  Add-Content -LiteralPath staging/runtime/python312._pth -Value @('libs\win32','libs\win32\lib','libs\pythonwin') -Encoding ascii
+                  foreach($dll in 'pywintypes312.dll','pythoncom312.dll'){
+                      $target=Join-Path staging/runtime $dll
+                      if(Test-Path -LiteralPath $target){throw "Unexpected existing runtime library: $dll"}
+                      Copy-Item -LiteralPath (Join-Path staging/runtime/libs/pywin32_system32 $dll) -Destination $target -ErrorAction Stop
+                  }
                   $claims=$true
               }
               if(!$claims -and $key -ceq 'cffi/2.1.1' -and $hash -ceq 'f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a' -and $meta.info.project_urls.'Source Code' -ceq 'https://github.com/python-cffi/cffi'){
