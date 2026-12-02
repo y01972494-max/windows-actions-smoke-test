@@ -1,4 +1,4 @@
-# retry-failed-run: 46778918113
+# retry-failed-run: 46783271188
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -156,6 +156,11 @@ jobs:
           
           
           def extract_cases(distribution, category, wheel=None, sdist=None):
+              if distribution.lower() == "netron" and category == "ai":
+                  base = ("https://github.com/onnx/onnx/tree/e1ac8e74b620bbdc7ba07f0440806bd93f651a28/"
+                          "onnx/backend/test/data/pytorch-converted/")
+                  return [dict(operation="view-onnx", file=folder + ".onnx", expected=label, source=base + folder)
+                          for folder, label in (("test_ReLU", "Relu"), ("test_Sigmoid", "Sigmoid"))]
               if distribution.lower() == "nltk" and category == "ai":
                   return [dict(operation="porter-stems", words=words, expected=stems,
                                source="https://www.nltk.org/howto/stem.html")
@@ -408,6 +413,12 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "view-onnx":
+                          import runpy
+                          verify = runpy.run_path(str(ROOT / "model-viewer.py"))["verify"]
+                          verify(ROOT / "models" / case["file"], case["expected"])
+                          print(f"{case['file']}: rendered ONNX graph operator {case['expected']}")
+                          continue
                       if case.get("operation") == "porter-stems":
                           from nltk.stem import PorterStemmer
                           stemmer = PorterStemmer()
@@ -584,6 +595,27 @@ jobs:
           if($license.encoding -ne 'base64' -or !$license.content){throw 'Tagged source license not found'}
           $licenseBytes=[Convert]::FromBase64String($license.content)
           [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'LICENSE-upstream.txt'),$licenseBytes)
+          if($upstream -ceq 'lutzroeder/netron' -and $dist -ceq 'netron' -and $tag -ceq 'v9.3.8'){
+              if($rootDigest -cne 'e180b89ea3d43d0df7410a0530a1222e578dbf21389e75f92b4b47f822f7985e' -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne '535CB2C7C8990F967C106E3035E4DF8D3E070144AF1163B86C8BB58B65FE5E88'){throw 'Unexpected Netron release or license'}
+              $noticeDir='staging/runtime/libs/netron-9.3.8.dist-info'
+              [IO.File]::WriteAllBytes((Join-Path $noticeDir 'LICENSE-upstream.txt'),$licenseBytes)
+              [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'model-viewer.py'),[Convert]::FromBase64String('IiIiT3BlbiBhIGxvY2FsIG5ldXJhbCBuZXR3b3JrIGdyYXBoIG9yIHZlcmlmeSB0aGUgb3BlcmF0aW9ucyByZW5kZXJlZCBieSBOZXRyb24uIiIiCmZyb20gaHRtbC5wYXJzZXIgaW1wb3J0IEhUTUxQYXJzZXIKaW1wb3J0IG9zCmZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aAppbXBvcnQgc3VicHJvY2VzcwppbXBvcnQgc3lzCmltcG9ydCB0ZW1wZmlsZQoKY2xhc3MgR3JhcGhMYWJlbHMoSFRNTFBhcnNlcik6CiAgICBkZWYgX19pbml0X18oc2VsZik6CiAgICAgICAgc3VwZXIoKS5fX2luaXRfXygpCiAgICAgICAgc2VsZi5ncm91cHMgPSBbXQogICAgICAgIHNlbGYubGFiZWxzID0gW10KICAgICAgICBzZWxmLnRleHQgPSBOb25lCgogICAgZGVmIGhhbmRsZV9zdGFydHRhZyhzZWxmLCB0YWcsIGF0dHJzKToKICAgICAgICBpZiB0YWcgPT0gImciOgogICAgICAgICAgICBjbGFzc2VzID0gZGljdChhdHRycykuZ2V0KCJjbGFzcyIsICIiKS5zcGxpdCgpCiAgICAgICAgICAgIHNlbGYuZ3JvdXBzLmFwcGVuZCgiZ3JhcGgtbm9kZSIgaW4gY2xhc3NlcyBvciBhbnkoc2VsZi5ncm91cHMpKQogICAgICAgIGlmIHRhZyA9PSAidGV4dCIgYW5kIGFueShzZWxmLmdyb3Vwcyk6CiAgICAgICAgICAgIHNlbGYudGV4dCA9IFtdCgogICAgZGVmIGhhbmRsZV9kYXRhKHNlbGYsIGRhdGEpOgogICAgICAgIGlmIHNlbGYudGV4dCBpcyBub3QgTm9uZToKICAgICAgICAgICAgc2VsZi50ZXh0LmFwcGVuZChkYXRhKQoKICAgIGRlZiBoYW5kbGVfZW5kdGFnKHNlbGYsIHRhZyk6CiAgICAgICAgaWYgdGFnID09ICJ0ZXh0IiBhbmQgc2VsZi50ZXh0IGlzIG5vdCBOb25lOgogICAgICAgICAgICBzZWxmLmxhYmVscy5hcHBlbmQoIiIuam9pbihzZWxmLnRleHQpLnN0cmlwKCkpCiAgICAgICAgICAgIHNlbGYudGV4dCA9IE5vbmUKICAgICAgICBpZiB0YWcgPT0gImciIGFuZCBzZWxmLmdyb3VwczoKICAgICAgICAgICAgc2VsZi5ncm91cHMucG9wKCkKCgpkZWYgdmVyaWZ5KG1vZGVsLCBleHBlY3RlZCk6CiAgICBpbXBvcnQgbmV0cm9uCgogICAgZWRnZSA9IG5leHQoKHAgZm9yIGtleSBpbiAoIlByb2dyYW1GaWxlcyh4ODYpIiwgIlByb2dyYW1GaWxlcyIpCiAgICAgICAgICAgICAgICAgaWYga2V5IGluIG9zLmVudmlyb24gYW5kCiAgICAgICAgICAgICAgICAgKHAgOj0gUGF0aChvcy5lbnZpcm9uW2tleV0pIC8gIk1pY3Jvc29mdC9FZGdlL0FwcGxpY2F0aW9uL21zZWRnZS5leGUiKS5pc19maWxlKCkpLCBOb25lKQogICAgaWYgZWRnZSBpcyBOb25lOgogICAgICAgIHJhaXNlIFJ1bnRpbWVFcnJvcigiV2luZG93cyBFZGdlIGlzIHJlcXVpcmVkIGZvciB0aGUgdmlzdWFsIHNhbXBsZS4iKQogICAgaG9zdCwgcG9ydCA9IG5ldHJvbi5zdGFydChzdHIobW9kZWwpLCBhZGRyZXNzPSgiMTI3LjAuMC4xIiwgMCksIGJyb3dzZT1GYWxzZSkKICAgIHRyeToKICAgICAgICB3aXRoIHRlbXBmaWxlLlRlbXBvcmFyeURpcmVjdG9yeShwcmVmaXg9Im5ldHJvbi12aWV3LSIpIGFzIHByb2ZpbGU6CiAgICAgICAgICAgIGZsYWdzID0gW3N0cihlZGdlKSwgIi0taGVhZGxlc3MiLCAiLS1kaXNhYmxlLWdwdSIsICItLW5vLWZpcnN0LXJ1biIsCiAgICAgICAgICAgICAgICAgICAgICItLWRpc2FibGUtYmFja2dyb3VuZC1uZXR3b3JraW5nIiwgIi0tcHJveHktc2VydmVyPWh0dHA6Ly8xMjcuMC4wLjE6OSIsCiAgICAgICAgICAgICAgICAgICAgICItLXByb3h5LWJ5cGFzcy1saXN0PTEyNy4wLjAuMSIsICItLXdpbmRvdy1zaXplPTEyMDAsODQwIiwKICAgICAgICAgICAgICAgICAgICAgZiItLXVzZXItZGF0YS1kaXI9e3Byb2ZpbGV9IiwgIi0tdmlydHVhbC10aW1lLWJ1ZGdldD0xNjAwMCJdCiAgICAgICAgICAgIHVybCA9IGYiaHR0cDovL3tob3N0fTp7cG9ydH0vIgogICAgICAgICAgICByZXN1bHQgPSBzdWJwcm9jZXNzLnJ1bihbKmZsYWdzLCAiLS1kdW1wLWRvbSIsIHVybF0sIGNhcHR1cmVfb3V0cHV0PVRydWUsCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIHRpbWVvdXQ9MzUsIGNoZWNrPVRydWUpCiAgICAgICAgICAgIGdyYXBoID0gR3JhcGhMYWJlbHMoKQogICAgICAgICAgICBncmFwaC5mZWVkKHJlc3VsdC5zdGRvdXQuZGVjb2RlKCJ1dGYtOCIpKQogICAgICAgICAgICBpZiBncmFwaC5sYWJlbHMgIT0gW2V4cGVjdGVkXToKICAgICAgICAgICAgICAgIHJhaXNlIFJ1bnRpbWVFcnJvcihmIlVuZXhwZWN0ZWQgcmVuZGVyZWQgb3BlcmF0aW9uczoge2dyYXBoLmxhYmVscyFyfSIpCiAgICAgICAgICAgIGNvdmVyID0gb3MuZW52aXJvbi5nZXQoIk5FVFJPTl9HUkFQSF9DQVBUVVJFIikKICAgICAgICAgICAgaWYgY292ZXIgYW5kIGV4cGVjdGVkID09ICJTaWdtb2lkIjoKICAgICAgICAgICAgICAgIHN1YnByb2Nlc3MucnVuKFsqZmxhZ3MsIGYiLS1zY3JlZW5zaG90PXtjb3Zlcn0iLCB1cmxdLCBjYXB0dXJlX291dHB1dD1UcnVlLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgdGltZW91dD0zNSwgY2hlY2s9VHJ1ZSkKICAgIGZpbmFsbHk6CiAgICAgICAgbmV0cm9uLnN0b3AoKGhvc3QsIHBvcnQpKQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBpbXBvcnQgbmV0cm9uCgogICAgbW9kZWwgPSBzeXMuYXJndlsxXSBpZiBsZW4oc3lzLmFyZ3YpID09IDIgZWxzZSBOb25lCiAgICBuZXRyb24uc3RhcnQobW9kZWwsIGFkZHJlc3M9KCIxMjcuMC4wLjEiLCAwKSwgYnJvd3NlPVRydWUpCiAgICBuZXRyb24ud2FpdCgpCg=='))
+              $null=New-Item -ItemType Directory staging/models
+              $onnxBase='https://raw.githubusercontent.com/onnx/onnx/e1ac8e74b620bbdc7ba07f0440806bd93f651a28/'
+              $files=@(
+                  @('staging/models/test_ReLU.onnx',$($onnxBase+'onnx/backend/test/data/pytorch-converted/test_ReLU/model.onnx'),'E786D816F737440D4B8EC7FAF2B156A686B3C88D1BA3FE15F273B316791114A6'),
+                  @('staging/models/test_Sigmoid.onnx',$($onnxBase+'onnx/backend/test/data/pytorch-converted/test_Sigmoid/model.onnx'),'AFE8D7BD3BB6381D6EA07484737C1E5017E2A56FA3F9BA261C44E888B4677598'),
+                  @('staging/models/LICENSE-ONNX.txt',$($onnxBase+'LICENSE'),'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'),
+                  @("$noticeDir/LICENSE-dagre.txt",'https://raw.githubusercontent.com/dagrejs/dagre/29db69b74d65c494aafb4364a1cef65704f67552/LICENSE','6A349742A6CB219D5A2FC8D0844F6D89A6EFC62E20C664450D884FC7FF2D6015'),
+                  @("$noticeDir/LICENSE-graphlib.txt",'https://raw.githubusercontent.com/dagrejs/graphlib/b68a0f9131f35ce08b59a66f37b90e7d2de792e6/LICENSE','6A349742A6CB219D5A2FC8D0844F6D89A6EFC62E20C664450D884FC7FF2D6015')
+              )
+              foreach($file in $files){
+                  Invoke-WebRequest $file[1] -OutFile $file[0]
+                  if((Get-FileHash -LiteralPath $file[0]).Hash -cne $file[2]){throw "Unexpected viewer fixture or notice: $($file[0])"}
+                  "$($file[0])  $($file[1])  $($file[2])" | Add-Content -LiteralPath staging/models/来源.txt -Encoding utf8
+              }
+              @('@echo off','cd /d "%~dp0"','runtime\python.exe model-viewer.py %*') | Set-Content staging/打开模型.cmd -Encoding ascii
+          }
           $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
           foreach($entry in $licenses){
               if($upstream -ceq 'google/sentencepiece' -and $tag -ceq 'v0.2.3' -and $entry.Name -ceq 'sentencepiece-0.2.3.dist-info'){
@@ -633,6 +665,9 @@ jobs:
           [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'sample-window.py'),[Convert]::FromBase64String('IiIiU2hvdyB0aGUgYnVuZGxlZCBwcm9ncmFtJ3MgYWN0dWFsIG91dHB1dCBhbmQgZWRpdGFibGUgZXhhbXBsZSBpbiB0aGUgdXNlcidzIGJyb3dzZXIuIiIiCmltcG9ydCBodG1sCmltcG9ydCBvcwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHN1YnByb2Nlc3MKaW1wb3J0IHN5cwpmcm9tIGh0dHAuc2VydmVyIGltcG9ydCBCYXNlSFRUUFJlcXVlc3RIYW5kbGVyLCBIVFRQU2VydmVyCmltcG9ydCB3ZWJicm93c2VyCgpST09UID0gUGF0aChfX2ZpbGVfXykucmVzb2x2ZSgpLnBhcmVudAoKCmNsYXNzIFNhbXBsZVdpbmRvdyhCYXNlSFRUUFJlcXVlc3RIYW5kbGVyKToKICAgIGRlZiBkb19HRVQoc2VsZik6CiAgICAgICAgaWYgc2VsZi5wYXRoICE9ICIvIiBvciBzZWxmLmhlYWRlcnMuZ2V0KCJIb3N0IikgIT0gZiIxMjcuMC4wLjE6e3NlbGYuc2VydmVyLnNlcnZlcl9wb3J0fSI6CiAgICAgICAgICAgIHNlbGYuc2VuZF9lcnJvcig0MDQpCiAgICAgICAgICAgIHJldHVybgogICAgICAgIHRyeToKICAgICAgICAgICAgcmVzdWx0ID0gc3VicHJvY2Vzcy5ydW4oCiAgICAgICAgICAgICAgICBbc3lzLmV4ZWN1dGFibGUsIHN0cihST09UIC8gInNhbXBsZS5weSIpXSwgY3dkPVJPT1QsIHRpbWVvdXQ9OTAsCiAgICAgICAgICAgICAgICBjYXB0dXJlX291dHB1dD1UcnVlLCBlbmNvZGluZz0idXRmLTgiLCBlcnJvcnM9InJlcGxhY2UiLAogICAgICAgICAgICAgICAgZW52PXsqKm9zLmVudmlyb24sICJQWVRIT05JT0VOQ09ESU5HIjogInV0Zi04In0sCiAgICAgICAgICAgICkKICAgICAgICAgICAgb3V0cHV0ID0gcmVzdWx0LnN0ZG91dCArIHJlc3VsdC5zdGRlcnIKICAgICAgICAgICAgc3VjY2VzcyA9IHJlc3VsdC5yZXR1cm5jb2RlID09IDAKICAgICAgICBleGNlcHQgc3VicHJvY2Vzcy5UaW1lb3V0RXhwaXJlZDoKICAgICAgICAgICAgb3V0cHV0LCBzdWNjZXNzID0gIui/kOihjOi2hei/hyA5MCDnp5LvvIzor7fmo4Dmn6XmoLfkvovlkozkvp3otZbjgIIiLCBGYWxzZQogICAgICAgIG5hbWUgPSBodG1sLmVzY2FwZSgoUk9PVCAvICLova/ku7blkI3np7AudHh0IikucmVhZF90ZXh0KGVuY29kaW5nPSJ1dGYtOC1zaWciKS5zdHJpcCgpKQogICAgICAgIHNhbXBsZSA9IGh0bWwuZXNjYXBlKChST09UIC8gInNhbXBsZS5weSIpLnJlYWRfdGV4dChlbmNvZGluZz0idXRmLTgtc2lnIikpCiAgICAgICAgcGFnZSA9IGYiIiI8IWRvY3R5cGUgaHRtbD48aHRtbCBsYW5nPSJ6aC1DTiI+PG1ldGEgY2hhcnNldD0idXRmLTgiPjx0aXRsZT57bmFtZX08L3RpdGxlPgo8c3R5bGU+Ym9keXt7Zm9udDoxN3B4IHN5c3RlbS11aSxzYW5zLXNlcmlmO21hcmdpbjozNnB4O21heC13aWR0aDoxMTAwcHh9fXByZXt7d2hpdGUtc3BhY2U6cHJlLXdyYXA7b3ZlcmZsb3ctd3JhcDphbnl3aGVyZTtwYWRkaW5nOjE2cHg7YmFja2dyb3VuZDojZjNmNWY3fX1idXR0b257e3BhZGRpbmc6OHB4IDE2cHh9fTwvc3R5bGU+CjxoMT57bmFtZX08L2gxPjxmb3JtIGFjdGlvbj0iLyI+PGJ1dHRvbj7ph43mlrDov5DooYzmoLfkvos8L2J1dHRvbj48L2Zvcm0+CjxoMj7ov5DooYzovpPlh7o8L2gyPjxwcmUgaWQ9Im91dHB1dCI+e2h0bWwuZXNjYXBlKG91dHB1dCl9PC9wcmU+CjxoMj7lvZPliY3moLfkvos8L2gyPjxwPuWPr+S7peWcqOino+WOi+ebruW9lee8lui+kSBzYW1wbGUucHnvvIzlho3ngrnlh7vph43mlrDov5DooYzjgII8L3A+PHByZT57c2FtcGxlfTwvcHJlPjwvaHRtbD4iIiIKICAgICAgICBib2R5ID0gcGFnZS5lbmNvZGUoInV0Zi04IikKICAgICAgICBzZWxmLnNlbmRfcmVzcG9uc2UoMjAwIGlmIHN1Y2Nlc3MgZWxzZSA0MjIpCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ29udGVudC1UeXBlIiwgInRleHQvaHRtbDsgY2hhcnNldD11dGYtOCIpCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ29udGVudC1MZW5ndGgiLCBzdHIobGVuKGJvZHkpKSkKICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJDYWNoZS1Db250cm9sIiwgIm5vLXN0b3JlIikKICAgICAgICBzZWxmLmVuZF9oZWFkZXJzKCkKICAgICAgICBzZWxmLndmaWxlLndyaXRlKGJvZHkpCgoKaWYgX19uYW1lX18gPT0gIl9fbWFpbl9fIjoKICAgIG9zLmVudmlyb25bIkhGX0hVQl9PRkZMSU5FIl0gPSAiMSIKICAgIHdpdGggSFRUUFNlcnZlcigoIjEyNy4wLjAuMSIsIDApLCBTYW1wbGVXaW5kb3cpIGFzIHNlcnZlcjoKICAgICAgICB1cmwgPSBmImh0dHA6Ly8xMjcuMC4wLjE6e3NlcnZlci5zZXJ2ZXJfcG9ydH0vIgogICAgICAgIGlmIGxlbihzeXMuYXJndikgPT0gMyBhbmQgc3lzLmFyZ3ZbMV0gPT0gIi0tcmVhZHktZmlsZSI6CiAgICAgICAgICAgIFBhdGgoc3lzLmFyZ3ZbMl0pLndyaXRlX3RleHQodXJsLCBlbmNvZGluZz0iYXNjaWkiKQogICAgICAgIGVsc2U6CiAgICAgICAgICAgIHByaW50KHVybCwgZmx1c2g9VHJ1ZSkKICAgICAgICAgICAgd2ViYnJvd3Nlci5vcGVuKHVybCkKICAgICAgICBzZXJ2ZXIuc2VydmVfZm9yZXZlcigpCg=='))
           @('@echo off','cd /d "%~dp0"','runtime\python.exe sample-window.py %*')|Set-Content staging/运行示例.cmd -Encoding ascii
           if(@(Get-ChildItem staging/runtime/libs -File -Recurse|Where-Object {$_.Name -imatch '\.(?:safetensors|pt|pth\.tar|onnx|ckpt|h5|tflite|gguf|weights)$'}).Count){throw 'Bundled model weights require individual license review'}
+          if(Test-Path -LiteralPath staging/model-viewer.py){
+              '双击「打开模型.cmd」，使用系统浏览器打开自己的模型，也可以把模型文件拖到此启动器。models 目录附两个 ONNX 计算图。自动验证样例使用 Windows 的 Microsoft Edge，在本机浏览器中读取图并核对算子。' | Add-Content -LiteralPath staging/使用说明.txt -Encoding utf8
+          }
           $package="$env:DISTRIBUTION-$tag-windows-x64.zip"
           [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
           "PACKAGE_NAME=$package" >> $env:GITHUB_ENV
@@ -711,8 +746,12 @@ jobs:
               $env:PYTHONUTF8='1'
               $oldPath=$env:PATH
               $env:PATH="$env:SystemRoot\System32"
+              if(Test-Path -LiteralPath model-viewer.py){$env:NETRON_GRAPH_CAPTURE=Join-Path (Split-Path $coverPath) 'verified-graph.png'}
               $result=@(& ./runtime/python.exe sample.py)
-              if($LASTEXITCODE -ne 0 -or $result.Count -lt 3 -or $result[-1] -cnotmatch '^Verified [2-6] published examples\z'){throw 'Packaged official examples failed'}
+              $sampleExit=$LASTEXITCODE
+              if($env:NETRON_GRAPH_CAPTURE){Remove-Item Env:NETRON_GRAPH_CAPTURE}
+
+              if($sampleExit -ne 0 -or $result.Count -lt 3 -or $result[-1] -cnotmatch '^Verified [2-6] published examples\z'){throw 'Packaged official examples failed'}
               $window=Start-Process $env:ComSpec -ArgumentList ('/d /c 运行示例.cmd --ready-file "'+$ready+'"') -WorkingDirectory $PWD.Path -PassThru
               try{
                   $until=[datetime]::UtcNow.AddSeconds(60)
@@ -734,6 +773,11 @@ jobs:
               }
               $proof=($result -join '; ')
           } finally {$env:PATH=$oldPath;Pop-Location}
+          if($env:DISTRIBUTION -ceq 'netron'){
+              $graph='delivery/verified-graph.png'
+              if(!(Test-Path -LiteralPath $graph) -or (Get-Item -LiteralPath $graph).Length -lt 8000){throw 'Model graph capture missing or blank'}
+              Move-Item -LiteralPath $graph -Destination 'delivery/cover.png' -Force
+          }
           if(!$proof){throw 'Missing functional result'}
           $sha=(Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
           "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
