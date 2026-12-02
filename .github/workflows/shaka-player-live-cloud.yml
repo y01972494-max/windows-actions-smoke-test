@@ -74,11 +74,15 @@ jobs:
             try {
               status.textContent = '正在加载';
               delete video.dataset.live;
+              delete video.dataset.mode;
               await attached;
               await player.load(source);
               await video.play();
-              video.dataset.live = String(player.isLive());
-              status.textContent = (player.isLive() ? '直播流' : '点播流') + '正在播放 ' + video.videoWidth + ' × ' + video.videoHeight;
+              const mode = player.isLive() ? 'live' : player.isInProgress() ? 'event' : 'vod';
+              video.dataset.mode = mode;
+              video.dataset.live = String(mode !== 'vod');
+              const label = { live: '直播流', event: '进行中的 HLS 直播', vod: '点播流' }[mode];
+              status.textContent = label + '正在播放 ' + video.videoWidth + ' × ' + video.videoHeight;
             } catch (error) { status.textContent = '播放失败 ' + error.code; }
           }
           document.getElementById('red').onclick = () => play('/red/index.m3u8');
@@ -156,7 +160,7 @@ jobs:
                   await received;
                   await page.waitForFunction(([w, h]) => {
                     const video = document.getElementById('video');
-                    return video.dataset.live === 'true' && video.videoWidth === w && video.videoHeight === h &&
+                    return video.dataset.mode === 'event' && video.videoWidth === w && video.videoHeight === h &&
                       video.currentTime > 0.25 && !video.paused && video.readyState >= 2;
                   }, [width, height], { timeout: 25000 });
                 } catch (error) {
