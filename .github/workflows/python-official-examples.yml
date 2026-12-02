@@ -11,7 +11,7 @@
 # offline-test: online-ml/river ai 0.27.0
 # offline-test: johannfaouzi/pyts ai 0.14.1
 # offline-test: google/langextract ai v1.7.2
-# retry-failed-run: 46811306493
+# retry-failed-run: 46902874665
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -698,6 +698,10 @@ jobs:
           Add-Content staging/runtime/python312._pth 'libs' -Encoding ascii
           $runtimeExtras=@()
           if($upstream -ceq 'spotify/voyager' -and $tag -ceq 'v2.2.4'){$runtimeExtras=@('numpy==2.5.5')}
+          if($upstream -ceq 'google/langextract' -and $tag -ceq 'v1.7.2'){
+              # The publisher's pure-Python Protobuf wheel avoids bundling the native upb extension.
+              $runtimeExtras=@('https://files.pythonhosted.org/packages/e4/04/d52c7016b04b6c5108f26691f9d33ec82a9b65d041f1a9c771137693d618/protobuf-7.36.2-py3-none-any.whl#sha256=bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e')
+          }
           & python -m pip --isolated install --only-binary=:all: --no-compile --disable-pip-version-check --index-url https://pypi.org/simple --target staging/runtime/libs --report resolved.json "${dist}==$version" @runtimeExtras
           if($LASTEXITCODE -ne 0){throw 'Failed to assemble binary-only dependency set'}
           $licenseReview=[Collections.Generic.List[string]]::new()
@@ -726,6 +730,33 @@ jobs:
                   'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
               }
               $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
+              # Exact publisher wheels whose legacy metadata omits an SPDX expression.
+              $taggedNotices=@{
+                  'async-timeout/5.0.1'=@('39e3809566ff85354557ec2398b55e096c8364bacac9405a7a1fa429e77fe76c','Homepage','https://github.com/aio-libs/async-timeout','async_timeout-5.0.1.dist-info/LICENSE','E18D7BB8F513E2C46BB585C94B585BD30720DD3CCB21DDB0786F72D16658F92C','Apache-2.0')
+                  'distro/1.9.0'=@('7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2','Homepage','https://github.com/python-distro/distro','distro-1.9.0.dist-info/LICENSE','CB5E8E7E5F4A3988E1063C142C60DC2DF75605F4C46515E776E3ACA6DF976E14','Apache-2.0')
+                  'ml_collections/1.1.0'=@('23b6fa4772aac1ae745a96044b925a5746145a70734f087eaca6626e92c05cbc','repository','https://github.com/google/ml_collections','ml_collections-1.1.0.dist-info/licenses/LICENSE','58D1E17FFE5109A7AE296CAAFCADFDBE6A7D176F0BC4AB01E12A689B0499D8BD','Apache-2.0')
+                  'protobuf/7.36.2'=@('bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e','Homepage','https://developers.google.com/protocol-buffers/','protobuf-7.36.2.dist-info/LICENSE','6E5E117324AFD944DCF67F36CF329843BC1A92229A8CD9BB573D7A83130FEA7D','BSD-3-Clause')
+                  'pyasn1_modules/0.4.2'=@('29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a','Source','https://github.com/pyasn1/pyasn1-modules','pyasn1_modules-0.4.2.dist-info/licenses/LICENSE.txt','2AAD5FC00F705C4A1ADDB83EED10A6A75D286A3779F0CF8519D87E62BC4735FD','BSD-2-Clause')
+              }
+              $reviewedNotice=$taggedNotices[$key]
+              if(!$claims -and $reviewedNotice -and $hash -ceq $reviewedNotice[0] -and $meta.info.project_urls.($reviewedNotice[1]) -ceq $reviewedNotice[2]){
+                  $notice=Join-Path staging/runtime/libs $reviewedNotice[3]
+                  if((Get-FileHash -LiteralPath $notice).Hash -cne $reviewedNotice[4]){throw "Unexpected notice for $key"}
+                  if($key -ceq 'async-timeout/5.0.1'){
+                      $fullLicense=Join-Path (Split-Path -Parent $notice) 'LICENSE-Apache-2.0.txt'
+                      Invoke-WebRequest 'https://raw.githubusercontent.com/google-deepmind/optax/v0.2.9/LICENSE' -OutFile $fullLicense -MaximumRedirection 0 -TimeoutSec 30
+                      if((Get-FileHash -LiteralPath $fullLicense).Hash -cne 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'){throw 'Unexpected Apache license text'}
+                  }
+                  $claims=$reviewedNotice[5]
+              }
+              if(!$claims -and $key -ceq 'cffi/2.1.1' -and $hash -ceq 'f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a' -and $meta.info.project_urls.'Source Code' -ceq 'https://github.com/python-cffi/cffi'){
+                  $noticeDir='staging/runtime/libs/cffi-2.1.1.dist-info/licenses'
+                  if((Get-FileHash -LiteralPath (Join-Path $noticeDir 'LICENSE')).Hash -cne '5BA24DDC57067F9249ADD644C3AFC41A5D6DC37E23433EF759D95DF370B0AF63'){throw 'Unexpected CFFI notice'}
+                  $libffi=Join-Path $noticeDir 'LICENSE-libffi.txt'
+                  Invoke-WebRequest 'https://raw.githubusercontent.com/python-cffi/cffi/v2.1.1/src/c/libffi_x86_x64/LICENSE' -OutFile $libffi -MaximumRedirection 0 -TimeoutSec 30
+                  if((Get-FileHash -LiteralPath $libffi).Hash -cne '40A537C7D74BAEED3831304E92D1664ABABD7AD8A3CF29F11A257C9E47145248'){throw 'Unexpected CFFI vendored libffi notice'}
+                  $claims=$true
+              }
               if(!$claims -and $key -ceq 'optax/0.2.9' -and $hash -ceq 'ec037b3975685e2550f9cc4994feda1492162ff9b812a0ea5face18c8fdf2948' -and $meta.info.project_urls.repository -ceq 'https://github.com/google-deepmind/optax'){
                   $notice='staging/runtime/libs/optax-0.2.9.dist-info/licenses/LICENSE'
                   if((Get-FileHash -LiteralPath $notice).Hash -cne 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'){throw 'Optax release notice does not match its tagged Apache license'}
