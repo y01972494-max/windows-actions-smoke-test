@@ -16,7 +16,7 @@
 # offline-test: haris-musa/excel-mcp-server ai v2.3.8
 # offline-test: huggingface/transformers ai v5.25.1
 # offline-test: comet-ml/opik ai 2.4.4
-# retry-failed-run: 46946421292
+# retry-failed-run: 46948623469
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -859,6 +859,34 @@ jobs:
           }
           & python -m pip --isolated install --only-binary=:all: --no-compile --disable-pip-version-check --index-url https://pypi.org/simple --target staging/runtime/libs --report resolved.json "${dist}==$version" @runtimeExtras
           if($LASTEXITCODE -ne 0){throw 'Failed to assemble binary-only dependency set'}
+          function Add-PackageSourceNotices($sources, [string]$sourceDir, [string]$noticeDir) {
+              $null=New-Item -ItemType Directory -Force -Path $sourceDir,$noticeDir
+              $sourceDir=(Resolve-Path -LiteralPath $sourceDir).Path
+              $noticeDir=(Resolve-Path -LiteralPath $noticeDir).Path
+              foreach($source in $sources){
+                  $local=Join-Path $sourceDir $source.name
+                  Invoke-WebRequest $source.url -OutFile $local -MaximumRedirection 0 -TimeoutSec 60
+                  if((Get-FileHash -LiteralPath $local).Hash -ine $source.sha){throw "Unexpected dependency source digest: $($source.name)"}
+                  if($source.notices.Count){
+                      $stream=[IO.File]::OpenRead($local)
+                      $gzip=[IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionMode]::Decompress)
+                      $reader=[System.Formats.Tar.TarReader]::new($gzip)
+                      try{
+                          while($member=$reader.GetNextEntry()){
+                              if(!$source.notices.ContainsKey($member.Name)){continue}
+                              $notice=$source.notices[$member.Name]
+                              $file=Join-Path $noticeDir $notice[0]
+                              $out=[IO.File]::Create($file)
+                              try{$member.DataStream.CopyTo($out)}finally{$out.Dispose()}
+                              if((Get-FileHash -LiteralPath $file).Hash -cne $notice[1]){throw "Unexpected dependency notice: $($member.Name)"}
+                              $source.notices.Remove($member.Name)
+                          }
+                      }finally{$reader.Dispose();$gzip.Dispose();$stream.Dispose()}
+                      if($source.notices.Count){throw "Missing dependency notices: $($source.name)"}
+                  }
+                  "$($source.name)  SHA-256: $($source.sha)  $($source.url)"|Add-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
+              }
+          }
           $licenseReview=[Collections.Generic.List[string]]::new()
           $lock=foreach($dep in ((Get-Content -Raw resolved.json|ConvertFrom-Json).install)){
               $url=[uri]$dep.download_info.url
@@ -914,8 +942,6 @@ jobs:
               if($key -ceq 'tokenizers/0.23.3' -and $hash -ceq '1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3' -and $meta.info.project_urls.Source -ceq 'https://github.com/huggingface/tokenizers'){
                   # The Windows wheel has no notices. Keep the tagged source and the
                   # native dependencies from the publisher's Cargo.lock with the ZIP.
-                  $sourceDir=(New-Item -ItemType Directory -Force staging/依赖源码/tokenizers-0.23.3).FullName
-                  $noticeDir=(New-Item -ItemType Directory -Force staging/runtime/libs/tokenizers-0.23.3.dist-info/licenses).FullName
                   $sourceURL='https://files.pythonhosted.org/packages/e0/7c/2cabb2174e772636683008f2c5621949b645da7d303c596589e84516a184/tokenizers-0.23.3.tar.gz'
                   $sourceHash='cded33237c77caeef62944d32aa9a7ef42bdce2b3497e18d137e072a8c4be438'
                   if(@($meta.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.url -ceq $sourceURL -and $_.digests.sha256 -ceq $sourceHash}).Count -ne 1){throw 'Unexpected Tokenizers source distribution'}
@@ -931,28 +957,89 @@ jobs:
                           'esaxx-rs-0.1.10/LICENSE'=@('LICENSE-esaxx-rs.txt','C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4')
                       }}
                   )
-                  foreach($source in $sources){
-                      $local=Join-Path $sourceDir $source.name
-                      Invoke-WebRequest $source.url -OutFile $local -MaximumRedirection 0 -TimeoutSec 60
-                      if((Get-FileHash -LiteralPath $local).Hash -ine $source.sha){throw "Unexpected Tokenizers dependency source digest: $($source.name)"}
-                      $stream=[IO.File]::OpenRead($local)
-                      $gzip=[IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionMode]::Decompress)
-                      $reader=[System.Formats.Tar.TarReader]::new($gzip)
-                      try{
-                          while($member=$reader.GetNextEntry()){
-                              if(!$source.notices.ContainsKey($member.Name)){continue}
-                              $notice=$source.notices[$member.Name]
-                              $file=Join-Path $noticeDir $notice[0]
-                              $out=[IO.File]::Create($file)
-                              try{$member.DataStream.CopyTo($out)}finally{$out.Dispose()}
-                              if((Get-FileHash -LiteralPath $file).Hash -cne $notice[1]){throw "Unexpected Tokenizers dependency notice: $($member.Name)"}
-                              $source.notices.Remove($member.Name)
-                          }
-                      }finally{$reader.Dispose();$gzip.Dispose();$stream.Dispose()}
-                      if($source.notices.Count){throw "Missing Tokenizers dependency notices: $($source.name)"}
-                      "$($source.name)  SHA-256: $($source.sha)  $($source.url)"|Add-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
-                  }
+                  Add-PackageSourceNotices $sources 'staging/依赖源码/tokenizers-0.23.3' 'staging/runtime/libs/tokenizers-0.23.3.dist-info/licenses'
                   $claims='Apache-2.0 AND MIT AND BSD-2-Clause'
+              }
+              if($key -ceq 'kernels/0.19.1' -and $hash -ceq '35e90d2dc1d78d67d2caf1e14aa6b3c41b6c3c6bcc3be8f5d1884785fc50bbd5' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/huggingface/kernels'){
+                  # This published Windows artifact omits license files from dist-info.
+                  $noticeDir='staging/runtime/libs/kernels-0.19.1.dist-info/licenses'
+                  $sourceURL='https://files.pythonhosted.org/packages/36/21/c0393537fcc3cb5ebaa95fb4bc2b0a2372d8b28ce0c76ee425eb99f92078/kernels-0.19.1.tar.gz'
+                  $sourceHash='86950bdaead9890c68e9e87aed507167590f46e55994d08e9061db9150b2c173'
+                  if(@($meta.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.url -ceq $sourceURL -and $_.digests.sha256 -ceq $sourceHash}).Count -ne 1){throw 'Unexpected Kernels source distribution'}
+                  $sources=@(
+                      @{name='kernels-0.19.1.tar.gz';url=$sourceURL;sha=$sourceHash;notices=@{}},
+                      @{name='aws-lc-sys-0.45.0.crate';url='https://static.crates.io/crates/aws-lc-sys/aws-lc-sys-0.45.0.crate';sha='9bff6c3b54fad79a2e60b8102caf565819711497c1f5f092f49508e2f5c31b27';notices=@{
+                          'aws-lc-sys-0.45.0/LICENSE'=@('LICENSE-aws-lc-sys.txt','728536B4160E051F86D7C9C388F704866B3D512CD7DF97AC3516C65279523C4E')
+                          'aws-lc-sys-0.45.0/aws-lc/LICENSE'=@('LICENSE-aws-lc.txt','977C541BD25FFE36975DDE25C028C0CD15DDF3D08243983B58E8A6A3D9447523')
+                      }},
+                      @{name='ring-0.17.14.crate';url='https://static.crates.io/crates/ring/ring-0.17.14.crate';sha='a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7';notices=@{
+                          'ring-0.17.14/LICENSE'=@('LICENSE-ring.txt','B3D734001A94EFFF3579978D953391AA7115F877657D25EB54037A43875D078A')
+                          'ring-0.17.14/LICENSE-BoringSSL'=@('LICENSE-ring-BoringSSL.txt','005FC765DDC5115DA796CCA915BAA9557ABAE13FF35E0A47C47AFFC56F6C414D')
+                          'ring-0.17.14/LICENSE-other-bits'=@('LICENSE-ring-other-bits.txt','F025CCFB7DFB6BDFEDC75CA0F67ACC69E6FB4998143D834F7C2F38A29989680F')
+                          'ring-0.17.14/third_party/fiat/LICENSE'=@('LICENSE-fiat.txt','9EACBCB81BE660840C714A560A9D65BA07913DB98DD4BAF969F78DD499FDD60F')
+                      }},
+                      @{name='libz-sys-1.1.28.crate';url='https://static.crates.io/crates/libz-sys/libz-sys-1.1.28.crate';sha='fc3a226e576f50782b3305c5ccf458698f92798987f551c6a02efe8276721e22';notices=@{
+                          'libz-sys-1.1.28/LICENSE-APACHE'=@('LICENSE-libz-apache.txt','A60EEA817514531668D7E00765731449FE14D059D3249E0BC93B36DE45F759F2')
+                          'libz-sys-1.1.28/LICENSE-MIT'=@('LICENSE-libz-mit.txt','34C467B6945A22696D060B8FDD2379D464ACB3408D4C599D3DC5FE4FA1B4C84F')
+                          'libz-sys-1.1.28/src/zlib/LICENSE'=@('LICENSE-zlib.txt','E32FF4E00D9D94930537635291DA39E7E612703334BF6FDE8C7F1686FE8A45A2')
+                          'libz-sys-1.1.28/src/zlib-ng/LICENSE.md'=@('LICENSE-zlib-ng.md','6C9F0D975B41AFAA34D22F55BB8986CE69E5CB7AD327CB2B28820CD425EDF5EE')
+                      }}
+                  )
+                  $sourceDir='staging/依赖源码/kernels-0.19.1'
+                  Add-PackageSourceNotices $sources $sourceDir $noticeDir
+                  if($upstream -ceq 'spotify/voyager' -and $tag -ceq 'v2.2.4' -and $dist -ceq 'voyager'){
+              if($rootDigest -cne '41a08c4c82f258a320f9e841811b20b3789f8d20a105ebbccce0a18bdf97b9ed' -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne '00C0753C7AC0EA7225A45439718550FD167BD8007DBDB8A71BCDFCD9946C86D9'){throw 'Unexpected Voyager wheel or upstream license'}
+              $noticeDir='staging/runtime/libs/voyager-2.2.4.dist-info'
+              [IO.File]::WriteAllBytes((Join-Path $noticeDir 'LICENSE-upstream.txt'),$licenseBytes)
+              $notices=@(
+                  @('hnswlib.h','https://raw.githubusercontent.com/spotify/voyager/v2.2.4/cpp/src/hnswlib.h','3C3720205963B59656D47DB1F99CCC729B85880E0C955F57DC4B11BAAB20FCFF'),
+                  @('LICENSE-nanobind.txt','https://raw.githubusercontent.com/wjakob/nanobind/68480a9e6883bb1bf65e1925423321e2a89d07f9/LICENSE','F305091A4E57805870B217A28EA4B1F16610EECE8457D2370F822A9696B75836'),
+                  @('LICENSE-robin-map.txt','https://raw.githubusercontent.com/Tessil/robin-map/4ec1bf19c6a96125ea22062f38c2cf5b958e448e/LICENSE','11F2C685BA565A31AEF1219F63A7A8845602C97BFF70016B9E3278DFE51A2EC5')
+              )
+              foreach($item in $notices){
+                  $dest=Join-Path $noticeDir $item[0]
+                  Invoke-WebRequest $item[1] -OutFile $dest
+                  if((Get-FileHash $dest).Hash -cne $item[2]){throw 'Unexpected Voyager dependency attribution'}
+              }
+              [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'vector_search.py'),[Convert]::FromBase64String('IiIiU2VhcmNoIHVzZXItc3VwcGxpZWQgdmVjdG9ycyB3aXRoIHRoZSBwYWNrYWdlZCBWb3lhZ2VyIGluZGV4LiIiIgppbXBvcnQganNvbgppbXBvcnQgc3lzCmZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aAoKaW1wb3J0IG51bXB5IGFzIG5wCmZyb20gdm95YWdlciBpbXBvcnQgSW5kZXgsIFNwYWNlCgoKZGVmIG5lYXJlc3QodmVjdG9ycywgcXVlcnksIGspOgogICAgbWF0cml4ID0gbnAuYXNhcnJheSh2ZWN0b3JzLCBkdHlwZT1ucC5mbG9hdDMyKQogICAgcXVlcnkgPSBucC5hc2FycmF5KHF1ZXJ5LCBkdHlwZT1ucC5mbG9hdDMyKQogICAgaWYgbWF0cml4Lm5kaW0gIT0gMiBvciBub3QgbWF0cml4LnNpemUgb3IgcXVlcnkuc2hhcGUgIT0gKG1hdHJpeC5zaGFwZVsxXSwpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoIkV4cGVjdGVkIGEgcmVjdGFuZ3VsYXIgbWF0cml4IGFuZCBhIHF1ZXJ5IG9mIHRoZSBzYW1lIGRpbWVuc2lvbiIpCiAgICBpZiB0eXBlKGspIGlzIG5vdCBpbnQgb3Igbm90IDEgPD0gayA8PSBsZW4obWF0cml4KToKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJrIG11c3QgYmUgYmV0d2VlbiAxIGFuZCB0aGUgbnVtYmVyIG9mIHZlY3RvcnMiKQogICAgaWYgbm90IG5wLmlzZmluaXRlKG1hdHJpeCkuYWxsKCkgb3Igbm90IG5wLmlzZmluaXRlKHF1ZXJ5KS5hbGwoKToKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJWZWN0b3IgY29vcmRpbmF0ZXMgbXVzdCBiZSBmaW5pdGUiKQogICAgaW5kZXggPSBJbmRleChzcGFjZT1TcGFjZS5FdWNsaWRlYW4sIG51bV9kaW1lbnNpb25zPW1hdHJpeC5zaGFwZVsxXSkKICAgIGluZGV4LmFkZF9pdGVtcyhtYXRyaXgpCiAgICBsYWJlbHMsIGRpc3RhbmNlcyA9IGluZGV4LnF1ZXJ5KHF1ZXJ5LCBrPWspCiAgICByZXR1cm4gW2xhYmVscy50b2xpc3QoKSwgZGlzdGFuY2VzLnRvbGlzdCgpXQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBpZiBsZW4oc3lzLmFyZ3YpICE9IDI6CiAgICAgICAgcmFpc2UgU3lzdGVtRXhpdCgiVXNhZ2U6IHZlY3Rvcl9zZWFyY2gucHkgaW5wdXQuanNvbiIpCiAgICByZXF1ZXN0ID0ganNvbi5sb2FkcyhQYXRoKHN5cy5hcmd2WzFdKS5yZWFkX3RleHQoZW5jb2Rpbmc9InV0Zi04LXNpZyIpKQogICAgbGFiZWxzLCBkaXN0YW5jZXMgPSBuZWFyZXN0KHJlcXVlc3RbInZlY3RvcnMiXSwgcmVxdWVzdFsicXVlcnkiXSwgcmVxdWVzdC5nZXQoImsiLCAxKSkKICAgIHByaW50KGpzb24uZHVtcHMoeyJsYWJlbHMiOiBsYWJlbHMsICJzcXVhcmVkX2Rpc3RhbmNlcyI6IGRpc3RhbmNlc30pKQo='))
+              @('@echo off','"%~dp0runtime\python.exe" "%~dp0vector_search.py" %*') | Set-Content staging/向量检索.cmd -Encoding ascii
+              '{"vectors":[[0,0],[3,0],[0,4]],"query":[2,0],"k":2}' | Set-Content staging/向量输入样例.json -Encoding utf8
+          }
+          if($upstream -ceq 'mangiucugna/json_repair' -and $tag -ceq 'v0.64.10'){
+              @('@echo off','"%~dp0runtime\python.exe" -m json_repair %*') | Set-Content staging/修复JSON.cmd -Encoding ascii
+          }
+          if($upstream -ceq 'lutzroeder/netron' -and $dist -ceq 'netron' -and $tag -ceq 'v9.3.8'){
+              if($rootDigest -cne 'e180b89ea3d43d0df7410a0530a1222e578dbf21389e75f92b4b47f822f7985e' -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne '535CB2C7C8990F967C106E3035E4DF8D3E070144AF1163B86C8BB58B65FE5E88'){throw 'Unexpected Netron release or license'}
+              $noticeDir='staging/runtime/libs/netron-9.3.8.dist-info'
+              [IO.File]::WriteAllBytes((Join-Path $noticeDir 'LICENSE-upstream.txt'),$licenseBytes)
+              [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'model-viewer.py'),[Convert]::FromBase64String('IiIiT3BlbiBhIGxvY2FsIG1vZGVsLCBvciBjaGVjayB0aGUgYWN0dWFsIFNWRyBpbiBhIHNlcGFyYXRlIG9mZmxpbmUgRWRnZSBzZXNzaW9uLiIiIgppbXBvcnQganNvbgppbXBvcnQgb3MKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCBzdWJwcm9jZXNzCmltcG9ydCBzeXMKaW1wb3J0IHRlbXBmaWxlCmltcG9ydCB0aW1lCmZyb20gdXJsbGliLnJlcXVlc3QgaW1wb3J0IHVybG9wZW4KCgpkZWYgZGVidWdnZXJfcG9ydChwcm9maWxlLCB1cmwsIHByb2Nlc3MpOgogICAgbWFya2VyID0gUGF0aChwcm9maWxlKSAvICJEZXZUb29sc0FjdGl2ZVBvcnQiCiAgICBkZWFkbGluZSA9IHRpbWUubW9ub3RvbmljKCkgKyAxNQogICAgd2hpbGUgdGltZS5tb25vdG9uaWMoKSA8IGRlYWRsaW5lIGFuZCBwcm9jZXNzLnBvbGwoKSBpcyBOb25lOgogICAgICAgIHRyeToKICAgICAgICAgICAgcG9ydCA9IGludChtYXJrZXIucmVhZF90ZXh0KCkuc3BsaXRsaW5lcygpWzBdKQogICAgICAgICAgICBpZiBub3QgMCA8IHBvcnQgPCA2NTUzNjoKICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoIkludmFsaWQgbG9vcGJhY2sgZGVidWcgcG9ydCIpCiAgICAgICAgICAgIHdpdGggdXJsb3BlbihmImh0dHA6Ly8xMjcuMC4wLjE6e3BvcnR9L2pzb24vbGlzdCIsIHRpbWVvdXQ9MikgYXMgcmVzcG9uc2U6CiAgICAgICAgICAgICAgICB0YWJzID0ganNvbi5sb2FkKHJlc3BvbnNlKQogICAgICAgICAgICBpZiBhbnkodC5nZXQoInR5cGUiKSA9PSAicGFnZSIgYW5kIHQuZ2V0KCJ1cmwiKSA9PSB1cmwgZm9yIHQgaW4gdGFicyk6CiAgICAgICAgICAgICAgICByZXR1cm4gcG9ydAogICAgICAgIGV4Y2VwdCAoT1NFcnJvciwgVmFsdWVFcnJvciwgSW5kZXhFcnJvcik6CiAgICAgICAgICAgIHBhc3MKICAgICAgICB0aW1lLnNsZWVwKDAuMikKICAgIHJhaXNlIFJ1bnRpbWVFcnJvcigiRWRnZSBkaWQgbm90IGV4cG9zZSB0aGUgaXNvbGF0ZWQgbW9kZWwgdmlld2VyIHRhYiIpCgoKZGVmIHZlcmlmeShtb2RlbCwgZXhwZWN0ZWQpOgogICAgaW1wb3J0IG5ldHJvbgoKICAgIGVkZ2UgPSBuZXh0KChwIGZvciBrZXkgaW4gKCJQcm9ncmFtRmlsZXMoeDg2KSIsICJQcm9ncmFtRmlsZXMiKQogICAgICAgICAgICAgICAgIGlmIGtleSBpbiBvcy5lbnZpcm9uIGFuZAogICAgICAgICAgICAgICAgIChwIDo9IFBhdGgob3MuZW52aXJvbltrZXldKSAvICJNaWNyb3NvZnQvRWRnZS9BcHBsaWNhdGlvbi9tc2VkZ2UuZXhlIikuaXNfZmlsZSgpKSwgTm9uZSkKICAgIGlmIGVkZ2UgaXMgTm9uZToKICAgICAgICByYWlzZSBSdW50aW1lRXJyb3IoIldpbmRvd3MgRWRnZSBpcyByZXF1aXJlZCBmb3IgdGhlIHZpc3VhbCBzYW1wbGUuIikKICAgIGhvc3QsIHBvcnQgPSBuZXRyb24uc3RhcnQoc3RyKG1vZGVsKSwgYWRkcmVzcz0oIjEyNy4wLjAuMSIsIDApLCBicm93c2U9RmFsc2UpCiAgICB0cnk6CiAgICAgICAgd2l0aCB0ZW1wZmlsZS5UZW1wb3JhcnlEaXJlY3RvcnkocHJlZml4PSJuZXRyb24tdmlldy0iLCBpZ25vcmVfY2xlYW51cF9lcnJvcnM9VHJ1ZSkgYXMgcHJvZmlsZToKICAgICAgICAgICAgdXJsID0gZiJodHRwOi8ve2hvc3R9Ontwb3J0fS8iCiAgICAgICAgICAgIGZsYWdzID0gW3N0cihlZGdlKSwgIi0taGVhZGxlc3MiLCAiLS1kaXNhYmxlLWdwdSIsICItLW5vLWZpcnN0LXJ1biIsCiAgICAgICAgICAgICAgICAgICAgICItLWRpc2FibGUtYmFja2dyb3VuZC1uZXR3b3JraW5nIiwgIi0tcHJveHktc2VydmVyPWh0dHA6Ly8xMjcuMC4wLjE6OSIsCiAgICAgICAgICAgICAgICAgICAgICItLXByb3h5LWJ5cGFzcy1saXN0PTEyNy4wLjAuMSIsICItLXdpbmRvdy1zaXplPTEyMDAsODQwIiwKICAgICAgICAgICAgICAgICAgICAgIi0tcmVtb3RlLWRlYnVnZ2luZy1hZGRyZXNzPTEyNy4wLjAuMSIsICItLXJlbW90ZS1kZWJ1Z2dpbmctcG9ydD0wIiwKICAgICAgICAgICAgICAgICAgICAgZiItLXVzZXItZGF0YS1kaXI9e3Byb2ZpbGV9IiwgdXJsXQogICAgICAgICAgICBwcm9jZXNzID0gc3VicHJvY2Vzcy5Qb3BlbihmbGFncywgc3Rkb3V0PXN1YnByb2Nlc3MuREVWTlVMTCwgc3RkZXJyPXN1YnByb2Nlc3MuREVWTlVMTCkKICAgICAgICAgICAgdHJ5OgogICAgICAgICAgICAgICAgZGVidWcgPSBkZWJ1Z2dlcl9wb3J0KHByb2ZpbGUsIHVybCwgcHJvY2VzcykKICAgICAgICAgICAgICAgIHBvd2Vyc2hlbGwgPSBQYXRoKG9zLmVudmlyb25bIlN5c3RlbVJvb3QiXSkgLyAiU3lzdGVtMzIvV2luZG93c1Bvd2VyU2hlbGwvdjEuMC9wb3dlcnNoZWxsLmV4ZSIKICAgICAgICAgICAgICAgIHN1YnByb2Nlc3MucnVuKFtzdHIocG93ZXJzaGVsbCksICItTm9Qcm9maWxlIiwgIi1Ob25JbnRlcmFjdGl2ZSIsICItRmlsZSIsCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgc3RyKFBhdGgoX19maWxlX18pLndpdGhfbmFtZSgibmV0cm9uLWdyYXBoLnBzMSIpKSwgc3RyKGRlYnVnKSwgdXJsLCBleHBlY3RlZF0sCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB0aW1lb3V0PTU1LCBjaGVjaz1UcnVlKQogICAgICAgICAgICBmaW5hbGx5OgogICAgICAgICAgICAgICAgaWYgcHJvY2Vzcy5wb2xsKCkgaXMgTm9uZToKICAgICAgICAgICAgICAgICAgICBwcm9jZXNzLnRlcm1pbmF0ZSgpCiAgICAgICAgICAgICAgICBwcm9jZXNzLndhaXQodGltZW91dD0xMCkKICAgIGZpbmFsbHk6CiAgICAgICAgbmV0cm9uLnN0b3AoKGhvc3QsIHBvcnQpKQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBpbXBvcnQgbmV0cm9uCgogICAgbW9kZWwgPSBzeXMuYXJndlsxXSBpZiBsZW4oc3lzLmFyZ3YpID09IDIgZWxzZSBOb25lCiAgICBuZXRyb24uc3RhcnQobW9kZWwsIGFkZHJlc3M9KCIxMjcuMC4wLjEiLCAwKSwgYnJvd3NlPVRydWUpCiAgICBuZXRyb24ud2FpdCgpCg=='))
+              [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'netron-graph.ps1'),[Convert]::FromBase64String('cGFyYW0oW1BhcmFtZXRlcihNYW5kYXRvcnkpXVtpbnRdJERlYnVnUG9ydCxbUGFyYW1ldGVyKE1hbmRhdG9yeSldW3N0cmluZ10kTW9kZWxVcmwsCiAgICAgIFtQYXJhbWV0ZXIoTWFuZGF0b3J5KV1bVmFsaWRhdGVTZXQoJ1JlbHUnLCdTaWdtb2lkJyldW3N0cmluZ10kRXhwZWN0ZWQpCiRFcnJvckFjdGlvblByZWZlcmVuY2UgPSAnU3RvcCcKJHVyaSA9IFt1cmldJE1vZGVsVXJsCmlmICgkdXJpLlNjaGVtZSAtbmUgJ2h0dHAnIC1vciAkdXJpLkhvc3QgLWNuZSAnMTI3LjAuMC4xJykgeyB0aHJvdyAnRXhwZWN0ZWQgYSBsb2NhbCBtb2RlbCBzZXJ2ZXInIH0KJHRhcmdldHMgPSBJbnZva2UtUmVzdE1ldGhvZCAtVXNlQmFzaWNQYXJzaW5nICJodHRwOi8vMTI3LjAuMC4xOiREZWJ1Z1BvcnQvanNvbi9saXN0IiAtVGltZW91dFNlYyA1CiR0YXJnZXQgPSBAKCR0YXJnZXRzIHwgV2hlcmUtT2JqZWN0IHsgJF8udHlwZSAtY2VxICdwYWdlJyAtYW5kICRfLnVybCAtY2VxICRNb2RlbFVybCB9KQppZiAoJHRhcmdldC5Db3VudCAtbmUgMSkgeyB0aHJvdyAnRXhwZWN0ZWQgZXhhY3RseSBvbmUgaXNvbGF0ZWQgbW9kZWwgdmlld2VyIHRhYicgfQokZW5kcG9pbnQgPSBbdXJpXSR0YXJnZXRbMF0ud2ViU29ja2V0RGVidWdnZXJVcmwKaWYgKCRlbmRwb2ludC5TY2hlbWUgLWNuZSAnd3MnIC1vciAkZW5kcG9pbnQuSG9zdCAtY25lICcxMjcuMC4wLjEnIC1vciAkZW5kcG9pbnQuUG9ydCAtbmUgJERlYnVnUG9ydCkgeyB0aHJvdyAnVW5leHBlY3RlZCByZW5kZXJlciBlbmRwb2ludCcgfQokc29ja2V0ID0gW05ldC5XZWJTb2NrZXRzLkNsaWVudFdlYlNvY2tldF06Om5ldygpCiR0aW1lciA9IFtUaHJlYWRpbmcuQ2FuY2VsbGF0aW9uVG9rZW5Tb3VyY2VdOjpuZXcoNDUwMDApCiRzY3JpcHQ6c2VxdWVuY2UgPSAwCmZ1bmN0aW9uIEludm9rZS1SZW5kZXJlcihbc3RyaW5nXSRtZXRob2QsIFtoYXNodGFibGVdJGFyZ3VtZW50cykgewogICAgJHNjcmlwdDpzZXF1ZW5jZSsrCiAgICAkcmVxdWVzdCA9IEB7aWQ9JHNjcmlwdDpzZXF1ZW5jZTsgbWV0aG9kPSRtZXRob2Q7IHBhcmFtcz0kYXJndW1lbnRzfSB8IENvbnZlcnRUby1Kc29uIC1EZXB0aCA4IC1Db21wcmVzcwogICAgJHBheWxvYWQgPSBbQXJyYXlTZWdtZW50W2J5dGVdXTo6bmV3KFtUZXh0LkVuY29kaW5nXTo6VVRGOC5HZXRCeXRlcygkcmVxdWVzdCkpCiAgICAkc29ja2V0LlNlbmRBc3luYygkcGF5bG9hZCwgW05ldC5XZWJTb2NrZXRzLldlYlNvY2tldE1lc3NhZ2VUeXBlXTo6VGV4dCwgJHRydWUsICR0aW1lci5Ub2tlbikuR2V0QXdhaXRlcigpLkdldFJlc3VsdCgpIHwgT3V0LU51bGwKICAgICRidWZmZXIgPSBbQXJyYXlTZWdtZW50W2J5dGVdXTo6bmV3KFtieXRlW11dOjpuZXcoMTYzODQpKQogICAgZG8gewogICAgICAgICRzdHJlYW0gPSBbSU8uTWVtb3J5U3RyZWFtXTo6bmV3KCkKICAgICAgICB0cnkgewogICAgICAgICAgICBkbyB7CiAgICAgICAgICAgICAgICAkbWVzc2FnZSA9ICRzb2NrZXQuUmVjZWl2ZUFzeW5jKCRidWZmZXIsICR0aW1lci5Ub2tlbikuR2V0QXdhaXRlcigpLkdldFJlc3VsdCgpCiAgICAgICAgICAgICAgICBpZiAoJG1lc3NhZ2UuTWVzc2FnZVR5cGUgLW5lIFtOZXQuV2ViU29ja2V0cy5XZWJTb2NrZXRNZXNzYWdlVHlwZV06OlRleHQpIHsgdGhyb3cgJ1JlbmRlcmVyIGRpc2Nvbm5lY3RlZCcgfQogICAgICAgICAgICAgICAgJHN0cmVhbS5Xcml0ZSgkYnVmZmVyLkFycmF5LCAwLCAkbWVzc2FnZS5Db3VudCkKICAgICAgICAgICAgICAgIGlmICgkc3RyZWFtLkxlbmd0aCAtZ3QgMTI1ODI5MTIpIHsgdGhyb3cgJ1JlbmRlcmVyIHJlc3BvbnNlIGV4Y2VlZGVkIGxpbWl0JyB9CiAgICAgICAgICAgIH0gdW50aWwgKCRtZXNzYWdlLkVuZE9mTWVzc2FnZSkKICAgICAgICAgICAgJHJlcGx5ID0gW1RleHQuRW5jb2RpbmddOjpVVEY4LkdldFN0cmluZygkc3RyZWFtLlRvQXJyYXkoKSkgfCBDb252ZXJ0RnJvbS1Kc29uCiAgICAgICAgfSBmaW5hbGx5IHsgJHN0cmVhbS5EaXNwb3NlKCkgfQogICAgfSB1bnRpbCAoJHJlcGx5LmlkIC1lcSAkc2NyaXB0OnNlcXVlbmNlKQogICAgaWYgKCRyZXBseS5lcnJvciAtb3IgJHJlcGx5LnJlc3VsdC5leGNlcHRpb25EZXRhaWxzKSB7IHRocm93ICJSZW5kZXJlciBjb21tYW5kIGZhaWxlZDogJG1ldGhvZCIgfQogICAgcmV0dXJuICRyZXBseS5yZXN1bHQKfQokaW5zcGVjdCA9IEAnCigoKSA9PiB7CiAgICBjb25zdCBtZXNzYWdlID0gZG9jdW1lbnQucXVlcnlTZWxlY3RvcignI21lc3NhZ2UtdGV4dCcpPy5pbm5lclRleHQudHJpbSgpOwogICAgY29uc3QgYnV0dG9uID0gZG9jdW1lbnQucXVlcnlTZWxlY3RvcignI21lc3NhZ2UtYnV0dG9uJyk7CiAgICBpZiAobWVzc2FnZSA9PT0gJ1RoaXMgYXBwIHVzZXMgY29va2llcyB0byByZXBvcnQgZXJyb3JzIGFuZCBhbm9ueW1vdXMgdXNhZ2UgaW5mb3JtYXRpb24uJyAmJgogICAgICAgIGJ1dHRvbj8uaW5uZXJUZXh0LnRyaW0oKSA9PT0gJ0FjY2VwdCcgJiYgYnV0dG9uLmdldENsaWVudFJlY3RzKCkubGVuZ3RoKSBidXR0b24uY2xpY2soKTsKICAgIHJldHVybiB7IGxhYmVsczogWy4uLmRvY3VtZW50LnF1ZXJ5U2VsZWN0b3JBbGwoJ3N2ZyBnLmdyYXBoLW5vZGUgdGV4dCcpXS5tYXAobiA9PiBuLnRleHRDb250ZW50LnRyaW0oKSksIG1lc3NhZ2UgfTsKfSkoKQonQAp0cnkgewogICAgJHNvY2tldC5Db25uZWN0QXN5bmMoJGVuZHBvaW50LCAkdGltZXIuVG9rZW4pLkdldEF3YWl0ZXIoKS5HZXRSZXN1bHQoKSB8IE91dC1OdWxsCiAgICAkc3RvcCA9IFtEYXRlVGltZV06OlV0Y05vdy5BZGRTZWNvbmRzKDMwKQogICAgZG8gewogICAgICAgICRzdGF0ZSA9IChJbnZva2UtUmVuZGVyZXIgJ1J1bnRpbWUuZXZhbHVhdGUnIEB7ZXhwcmVzc2lvbj0kaW5zcGVjdDsgcmV0dXJuQnlWYWx1ZT0kdHJ1ZX0pLnJlc3VsdC52YWx1ZQogICAgICAgIGlmIChAKCRzdGF0ZS5sYWJlbHMpLkNvdW50IC1lcSAxIC1hbmQgJHN0YXRlLmxhYmVsc1swXSAtY2VxICRFeHBlY3RlZCkgewogICAgICAgICAgICBpZiAoJEV4cGVjdGVkIC1jZXEgJ1NpZ21vaWQnIC1hbmQgJGVudjpORVRST05fR1JBUEhfQ0FQVFVSRSkgewogICAgICAgICAgICAgICAgJHNob3QgPSBJbnZva2UtUmVuZGVyZXIgJ1BhZ2UuY2FwdHVyZVNjcmVlbnNob3QnIEB7Zm9ybWF0PSdwbmcnfQogICAgICAgICAgICAgICAgW0lPLkZpbGVdOjpXcml0ZUFsbEJ5dGVzKCRlbnY6TkVUUk9OX0dSQVBIX0NBUFRVUkUsIFtDb252ZXJ0XTo6RnJvbUJhc2U2NFN0cmluZygkc2hvdC5kYXRhKSkKICAgICAgICAgICAgfQogICAgICAgICAgICByZXR1cm4KICAgICAgICB9CiAgICAgICAgU3RhcnQtU2xlZXAgLU1pbGxpc2Vjb25kcyAyNTAKICAgIH0gd2hpbGUgKFtEYXRlVGltZV06OlV0Y05vdyAtbHQgJHN0b3ApCiAgICB0aHJvdyAoIk5vIG1hdGNoaW5nIHJlbmRlcmVkIGdyYXBoLiBMYWJlbHM6IHswfS4gTWVzc2FnZTogezF9IiAtZiAoJHN0YXRlLmxhYmVscyAtam9pbiAnLCAnKSwgJHN0YXRlLm1lc3NhZ2UpCn0gZmluYWxseSB7ICRzb2NrZXQuRGlzcG9zZSgpOyAkdGltZXIuRGlzcG9zZSgpIH0K'))
+              $null=New-Item -ItemType Directory staging/models
+              $onnxBase='https://raw.githubusercontent.com/onnx/onnx/e1ac8e74b620bbdc7ba07f0440806bd93f651a28/'
+              $files=@(
+                  @('staging/models/test_ReLU.onnx',$($onnxBase+'onnx/backend/test/data/pytorch-converted/test_ReLU/model.onnx'),'E786D816F737440D4B8EC7FAF2B156A686B3C88D1BA3FE15F273B316791114A6'),
+                  @('staging/models/test_Sigmoid.onnx',$($onnxBase+'onnx/backend/test/data/pytorch-converted/test_Sigmoid/model.onnx'),'AFE8D7BD3BB6381D6EA07484737C1E5017E2A56FA3F9BA261C44E888B4677598'),
+                  @('staging/models/LICENSE-ONNX.txt',$($onnxBase+'LICENSE'),'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'),
+                  @("$noticeDir/LICENSE-dagre.txt",'https://raw.githubusercontent.com/dagrejs/dagre/29db69b74d65c494aafb4364a1cef65704f67552/LICENSE','6A349742A6CB219D5A2FC8D0844F6D89A6EFC62E20C664450D884FC7FF2D6015'),
+                  @("$noticeDir/LICENSE-graphlib.txt",'https://raw.githubusercontent.com/dagrejs/graphlib/b68a0f9131f35ce08b59a66f37b90e7d2de792e6/LICENSE','6A349742A6CB219D5A2FC8D0844F6D89A6EFC62E20C664450D884FC7FF2D6015')
+              )
+              foreach($file in $files){
+                  Invoke-WebRequest $file[1] -OutFile $file[0]
+                  if((Get-FileHash -LiteralPath $file[0]).Hash -cne $file[2]){throw "Unexpected viewer fixture or notice: $($file[0])"}
+                  "$($file[0])  $($file[1])  $($file[2])" | Add-Content -LiteralPath staging/models/来源.txt -Encoding utf8
+              }
+              @('@echo off','cd /d "%~dp0"','runtime\python.exe model-viewer.py %*') | Set-Content staging/打开模型.cmd -Encoding ascii
+          }
+          $licenses=@(
+                      @('LICENSE-kernels.txt','https://raw.githubusercontent.com/huggingface/kernels/v0.19.1/LICENSE','C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4'),
+                      @('LICENSE-rust-hf-hub.txt','https://raw.githubusercontent.com/huggingface/hf-hub/fda205e21db9be05bc0de80c73f82eca75d620a2/LICENSE','8C6DB340475136DF3C1201D458FA5755698EACE76E510471ECC9D857D6083DAC')
+                  )
+                  foreach($license in $licenses){
+                      $local=Join-Path $noticeDir $license[0]
+                      Invoke-WebRequest $license[1] -OutFile $local -MaximumRedirection 0 -TimeoutSec 60
+                      if((Get-FileHash -LiteralPath $local).Hash -cne $license[2]){throw "Unexpected Kernels notice: $($license[0])"}
+                      "$($license[0])  SHA-256: $($license[2])  $($license[1])"|Add-Content -LiteralPath (Join-Path $sourceDir '来源.txt') -Encoding utf8
+                  }
               }
               if(!$claims -and $key -ceq 'pywin32/312' -and $hash -ceq 'b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc' -and $meta.info.project_urls.Homepage -ceq 'https://github.com/mhammond/pywin32'){
                   # The official wheel has multiple licenses. Keep its notices and supply
