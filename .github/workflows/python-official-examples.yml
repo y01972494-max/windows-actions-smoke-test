@@ -1,6 +1,6 @@
 # reviewed-offline-tests: v1
 # offline-test: csinva/imodels ai v3.0.4
-# retry-failed-run: 47046768824
+# retry-failed-run: 47047417436
 # offline-test: sktime/sktime ai v1.3.0
 # offline-test: unit8co/darts ai 0.48.1
 # retry-failed-run: 47042620119
@@ -967,6 +967,7 @@ jobs:
           if(!(Test-Path staging/runtime/LICENSE.txt)){throw 'CPython license missing'}
           Add-Content staging/runtime/python312._pth 'libs' -Encoding ascii
           $runtimeExtras=@()
+          if($upstream -ceq 'csinva/imodels' -and $tag -ceq 'v3.0.4'){$runtimeExtras=@('six==1.17.0')}
           if($upstream -ceq 'spotify/voyager' -and $tag -ceq 'v2.2.4'){$runtimeExtras=@('numpy==2.5.5')}
           if($upstream -ceq 'google/langextract' -and $tag -ceq 'v1.7.2'){
               # The publisher's pure-Python Protobuf wheel avoids bundling the native upb extension.
