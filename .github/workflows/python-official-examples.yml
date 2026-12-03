@@ -1,4 +1,6 @@
 # reviewed-offline-tests: v1
+# offline-test: csinva/imodels ai v3.0.4
+# retry-failed-run: 46800031742
 # offline-test: sktime/sktime ai v1.3.0
 # offline-test: unit8co/darts ai 0.48.1
 # retry-failed-run: 47042620119
@@ -199,6 +201,10 @@ jobs:
               if category == "ai" and filename in forecasts and forecasts[filename][0] == name:
                   return [dict(operation="fit-mean-forecast", package=name, series=series, expected=expected, source=forecasts[filename][1])
                           for series, expected in [([1, 2, 6], [3.0, 3.0]), ([-5, 1, 10], [2.0, 2.0])]]
+              if category == "ai" and name == "imodels" and filename == "imodels-3.0.4-py3-none-any.whl":
+                  source = "https://github.com/csinva/imodels/blob/v3.0.4/tests/figs_test.py"
+                  return [dict(operation="figs-regression", targets=[0, 0, 4, 4], expected=[0.0, 4.0], source=source),
+                          dict(operation="figs-regression", targets=[5, 5, -1, -1], expected=[5.0, -1.0], source=source)]
               if category == "ai" and name == "langgraph" and filename == "langgraph-1.2.25-py3-none-any.whl":
                   source = "https://github.com/langchain-ai/langgraph/blob/1.2.25/libs/langgraph/langgraph/graph/state.py"
                   return [dict(operation="graph-route", score=n, expected=r, source=source) for n,r in [(9,"accept:9"), (2,"review:2")]]
@@ -611,6 +617,16 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "figs-regression":
+                          from imodels import FIGSRegressor
+                          import numpy as np
+                          model = FIGSRegressor(max_rules=1)
+                          model.fit(np.array([[0], [1], [5], [6]]), np.array(case["targets"]))
+                          actual = model.predict(np.array([[0.5], [5.5]])).tolist()
+                          if not compare(actual, case["expected"]):
+                              raise ValueError(f"Unexpected FIGS predictions: {actual}")
+                          print(f"FIGS fitted one split and predicted {actual}")
+                          continue
                       if case.get("operation") == "fit-mean-forecast":
                           if case["package"] == "sktime":
                               import pandas as pd
