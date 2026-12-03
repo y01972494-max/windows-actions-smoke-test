@@ -1,6 +1,6 @@
 # reviewed-offline-tests: v1
 # offline-test: csinva/imodels ai v3.0.4
-# retry-failed-run: 46800031742
+# retry-failed-run: 47046768824
 # offline-test: sktime/sktime ai v1.3.0
 # offline-test: unit8co/darts ai 0.48.1
 # retry-failed-run: 47042620119
@@ -1266,6 +1266,10 @@ jobs:
                   $claims=$false
               }
               $forecastDependencies=@{
+                  'mlxtend/0.25.0'=@{wheel='71b9500d9cb506642588995783d681a30c99a3b35abfbeb7b4e800d217fc12a5'; source='7fd52f1c55ea80036945490ea54c497aa2251ac03cf8e728cde12275d2169bcc'; notices=@{
+                          'mlxtend-0.25.0.dist-info/licenses/LICENSE-BSD3.txt'='1541BB493A1960A51144F61C7AC73A08AB7E3B874605C881201D091C0EFED698'
+                          'mlxtend-0.25.0.dist-info/licenses/LICENSE-CC-BY.txt'='C5F453439CF6A8C959FA3CDB2F019043A5A329813E29353111CB6FA610D491DF'
+                  }}
                   'cycler/0.12.1'=@{wheel='85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30'; source='88bb128f02ba341da8ef447245a9e138fae777f6a23943da4540077d3601eb1c'; notices=@{
                           'cycler-0.12.1.dist-info/LICENSE'='F1218143D766DA3FEA66F13396B7F15DF46A83303F29BF96BA6E98EB4D42F408'
                   }}
