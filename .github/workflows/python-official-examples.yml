@@ -1,6 +1,7 @@
 # reviewed-offline-tests: v1
 # offline-test: sktime/sktime ai v1.3.0
 # offline-test: unit8co/darts ai 0.48.1
+# retry-failed-run: 47042620119
 # retry-failed-run: 47040404141
 # retry-failed-run: 47040431787
 # retry-failed-run: 46898954733
@@ -1009,6 +1010,7 @@ jobs:
               }
               if(!$claims -and !$meta.info.license_expression -and $meta.info.license -ceq 'PSFL' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Python Software Foundation License'){$claims='PSF-2.0'}
               $reviewed=@{
+                  'orjson/3.13.0'='d1de5eb04485110c5da4c657e49168995d55e076b1ce60f1a042e254f4186c4f'
                   'certifi/2026.11.20'='af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e'
                   'colorama/0.4.6'='08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44'
                   'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
