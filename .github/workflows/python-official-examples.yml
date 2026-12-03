@@ -2,7 +2,9 @@
 # offline-test: sktime/sktime ai v1.3.0
 # offline-test: unit8co/darts ai 0.48.1
 # retry-failed-run: 47040404141
-# retry-failed-run: 46790867929
+# retry-failed-run: 47040431787
+# retry-failed-run: 46898954733
+# retry-failed-run: 46794676607
 # offline-test: google/sentencepiece ai v0.2.3
 # offline-test: openvinotoolkit/openvino ai 2026.5.0
 # offline-test: imageio/imageio short-video v2.38.2
@@ -1244,6 +1246,38 @@ jobs:
               if($key -ceq 'certifi/2026.11.20'){
                   if($hash -cne '7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f' -or $meta.info.license -cne 'MPL-2.0' -or $meta.info.project_urls.Source -cne 'https://github.com/certifi/python-certifi'){throw 'Unexpected Certifi wheel or publisher metadata'}
                   $claims=$false
+              }
+              $forecastDependencies=@{
+                  'cycler/0.12.1'=@{wheel='85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30'; source='88bb128f02ba341da8ef447245a9e138fae777f6a23943da4540077d3601eb1c'; notices=@{
+                          'cycler-0.12.1.dist-info/LICENSE'='F1218143D766DA3FEA66F13396B7F15DF46A83303F29BF96BA6E98EB4D42F408'
+                  }}
+                  'kiwisolver/1.5.1'=@{wheel='06a6917674de9e0fe3f66f5430787f59a9f2ddb64af9b714eaec547e29ef5c19'; source='f1303ef2eec81262a4b708c3e858afe58d7c75ad91c1c05266eda7673369859a'; notices=@{
+                          'kiwisolver-1.5.1.dist-info/licenses/LICENSE'='B24C2BF6185F31A124AD6BACCCAE3071BDC7AD7882DE00B00110AA62ABB76A15'
+                  }}
+                  'numba/0.68.1'=@{wheel='6d115039768cc2eb3cc99b32355ca507e1bbc653eca5492c83ab6399f218df27'; source='9de461812470173a14eeb7e0bbd27c897dffe835402a33861166842fc5f6ea57'; notices=@{
+                          'numba-0.68.1.dist-info/licenses/LICENSE'='5F7AE5E48A0A107A9D86A9EF6C18DCCE68E55959855D39380050DEAEA366631C'
+                          'numba-0.68.1.dist-info/licenses/LICENSES.third-party'='E5EA3F50F1C1AA518A86903B85DFD40C4765589998EB683B9382D111D91BB9EE'
+                  }}
+                  'patsy/1.0.3'=@{wheel='d3dbebe8fd5f46e29912d030b63c6268647b59bf788a99e2af28a30234cf357c'; source='79ebf4c93ff4d296e58a9d5be2b2ee31bd49d737cf11d70ffbd8a44b2de42e65'; notices=@{
+                          'patsy-1.0.3.dist-info/licenses/LICENSE.txt'='3F24A323933D367910F328ABFB21F8D17891EF3867D941015DE7293A5BA84EBC'
+                  }}
+                  'matplotlib/3.11.2'=@{wheel='c5c1c68ee401fc98271263410f0e5ce88285abacf7627132914e8adf3d70ff43'; source='cec596316640f2b394b8f0daa0ea61a8eae82d017b620b9f202befb972a59ea4'; notices=@{
+                          'matplotlib-3.11.2.dist-info/LICENSE'='822E8E528147569A41975592AEE19C11992AB667BA50451CD929031D5FC74491'
+                          'matplotlib/mpl-data/fonts/ttf/LICENSE_DEJAVU'='D75938DEC098F06F0AC3C00853065D94F020BE1C3C62EF1DC2975BA15B4D9B0E'
+                          'matplotlib/mpl-data/fonts/ttf/LICENSE_STIX'='BAB3D31DFEF07F483624F2F65F2711E76065B8E7273278B1C071EDE1041C9959'
+                  }}
+                  'llvmlite/0.50.0'=@{wheel='c20595cc3a76e3c85140fdafbf9246c732ddf8e0e646ba2f4e4881f87567300d'; source='f2a2cd6ec9ffcc1b7147dea0d7a49efebf17a2b434e0c2844fe175999d571eb4'; notices=@{
+                          'llvmlite-0.50.0.dist-info/licenses/LICENSE'='7D6AA93E52A7AE9A995FF6A40C0EA5628311CDF1BD8DCD29C8CE9181F4AF3A81'
+                          'llvmlite-0.50.0.dist-info/licenses/LICENSE.thirdparty'='7B564C7AF9AB446D245BA66ADC8CDA2F61D1D162F842899557499E80B715993A'
+                  }}
+              }
+              if(!$claims -and $forecastDependencies.ContainsKey($key)){
+                  $record=$forecastDependencies[$key]
+                  if($hash -cne $record.wheel){throw "Unexpected forecasting dependency wheel: $key"}
+                  foreach($notice in $record.notices.Keys){
+                      if((Get-FileHash -LiteralPath (Join-Path staging/runtime/libs $notice)).Hash -cne $record.notices[$notice]){throw "Unexpected dependency notice: $notice"}
+                  }
+                  $reviewed[$key]=$record.source
               }
               if(!$claims -and $reviewed.ContainsKey($key)){
                   $sdist=@($meta.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.digests.sha256 -ceq $reviewed[$key]})
