@@ -18,7 +18,7 @@
 # offline-test: comet-ml/opik ai 2.4.4
 # offline-test: langchain-ai/langgraph ai 1.2.25
 # offline-test: wiltodelta/remove-ai-watermarks short-video v0.82.0
-# retry-failed-run: 46985526450
+# retry-failed-run: 47011913952
 # retry-failed-run: 46948623469
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
@@ -1277,6 +1277,21 @@ jobs:
           $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
           $missingDependencyNotices=[Collections.Generic.List[string]]::new()
           foreach($entry in $licenses){
+              if($entry.Name -ceq 'c2pa_python-0.38.0.dist-info'){
+                  if(!@($lock|Where-Object {$_ -cmatch '^c2pa-python==0\.38\.0  sha256:5db598a420242229a802c07e84890adb5162aac79afb110e4563c56f33e35256  '})){throw 'Unrecognized C2PA wheel'}
+                  $notices=@{
+                      'LICENSE-APACHE'='86BDD5DAFAB77451044B6FD6D2EFAB23E3410CE658EB097F04C04F4F54AED62F'
+                      'LICENSE-MIT'='89375A50DE90D2DCAA04406086DA832AD452EBCAF6AB402EF3D51B8401A67C71'
+                  }
+                  foreach($component in @('c2pa-python/192023c3edc1cd74962650e0fa0f1ec431304e9c','c2pa-rs/e7cc666c3409bdaf4cea8e49046dfbf8290dff89')){
+                      foreach($name in $notices.Keys){
+                          $url="https://raw.githubusercontent.com/contentauth/$component/$name"
+                          $destination=Join-Path $entry.FullName ($name+'-'+$component.Split('/')[0]+'.txt')
+                          Invoke-WebRequest $url -OutFile $destination -MaximumRedirection 0 -TimeoutSec 30
+                          if((Get-FileHash -LiteralPath $destination).Hash -cne $notices[$name]){throw 'Unexpected upstream C2PA license'}
+                      }
+                  }
+              }
               if($upstream -ceq 'google/sentencepiece' -and $tag -ceq 'v0.2.3' -and $entry.Name -ceq 'sentencepiece-0.2.3.dist-info'){
                   $wheel=@($lock|Where-Object {$_ -cmatch '^sentencepiece==0\.2\.3  sha256:972af959c63cde446210a8935524806820c253afa4b0a97d83c206b857085f44  '})
                   $source=@($root.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.digests.sha256 -ceq '21618ad31f0453a1ebf5ec58defed99758d54af0b670546ecac639ddd8b86fbd'})
